@@ -1,0 +1,149 @@
+# PKGi+ Ultimate — PlayStation 4 (OpenOrbis SDK v0.5.4 / LLVM 18) Build Configuration
+# Supports BUILD_TYPE=Release (default) or BUILD_TYPE=Debug
+
+TITLE       := PKGi+ Ultimate
+VERSION     := 01.00
+TITLE_ID    := PKGI90001
+CONTENT_ID  := IV0000-PKGI90001_00-PKGIULTIMATE0000
+
+BUILD_TYPE  ?= Release
+TOOLCHAIN   ?= /opt/OpenOrbis/PS4Toolchain
+
+# Auto-select clang-18 / ld.lld-18 if installed alongside generic names
+CC          := $(shell command -v clang-18 || command -v clang)
+CXX         := $(shell command -v clang++-18 || command -v clang++)
+LD          := $(shell command -v ld.lld-18 || command -v ld.lld)
+
+HOST_ARCH   := $(shell uname -m)
+ifeq ($(HOST_ARCH),aarch64)
+  QEMU_RUN  := qemu-x86_64-static
+  PKGTOOL   := $(TOOLCHAIN)/bin/linux-arm64/PkgTool/PkgTool.Core
+else
+  QEMU_RUN  :=
+  PKGTOOL   := $(TOOLCHAIN)/bin/linux/PkgTool.Core
+endif
+
+CREATE_FSELF := $(QEMU_RUN) $(TOOLCHAIN)/bin/linux/create-fself
+CREATE_GP4   := $(QEMU_RUN) $(TOOLCHAIN)/bin/linux/create-gp4
+
+OUTDIR      := build/ps4/$(BUILD_TYPE)
+OBJDIR      := $(OUTDIR)/obj
+ELF_OUT     := $(OUTDIR)/pkgi_ultimate.elf
+OELF_OUT    := $(OUTDIR)/pkgi_ultimate.oelf
+EBOOT_OUT   := $(OUTDIR)/eboot.bin
+PKG_OUT     := $(OUTDIR)/$(CONTENT_ID).pkg
+
+LIBS := -lc -lkernel -lc++ -lc++abi -lpthread -lm \
+        -lSceUserService -lSceVideoOut -lSceAudioOut -lScePad \
+        -lSceSysmodule -lSceFreeType \
+        -lSceNet -lSceNetCtl -lSceSsl -lSceHttp \
+        -lSDL2
+
+ifeq ($(BUILD_TYPE),Debug)
+  OPTFLAGS := -O0 -g -DPKGI_DEBUG=1
+else
+  OPTFLAGS := -O2 -DNDEBUG
+endif
+
+COMMON_FLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -D__PS4__ \
+                $(OPTFLAGS) \
+                -D_BSD_SOURCE -D_POSIX_C_SOURCE=200809L \
+                -isysroot $(TOOLCHAIN) \
+                -isystem $(TOOLCHAIN)/include \
+                -isystem $(TOOLCHAIN)/include/SDL2 \
+                -isystem $(TOOLCHAIN)/include/freetype \
+                -Iinclude -Ithird_party/yyjson -Ithird_party/stb
+
+CFLAGS      := $(COMMON_FLAGS) -std=gnu11 -c
+CXXFLAGS    := $(COMMON_FLAGS) -std=gnu++17 -isystem $(TOOLCHAIN)/include/c++/v1 -Wall -Wextra -c
+LDFLAGS     := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr \
+               -L$(TOOLCHAIN)/lib $(LIBS) $(TOOLCHAIN)/lib/crt1.o
+
+C_SRCS := third_party/yyjson/yyjson.c
+
+CPP_SRCS := \
+    src/core/types.cpp \
+    src/core/logger.cpp \
+    src/core/crypto.cpp \
+    src/core/fs_utils.cpp \
+    src/core/url_validator.cpp \
+    src/core/ps4_notify.cpp \
+    src/core/zip_extractor.cpp \
+    src/catalog/builtin_sources.cpp \
+    src/catalog/json_parser.cpp \
+    src/catalog/catalog_manager.cpp \
+    src/goldhen/goldhen_manager.cpp \
+    src/net/http_client.cpp \
+    src/download/download_manager.cpp \
+    src/storage/settings_manager.cpp \
+    src/storage/local_database.cpp \
+    src/storage/image_cache.cpp \
+    src/input/input_manager.cpp \
+    src/ui/renderer.cpp \
+    src/ui/virtual_keyboard.cpp \
+    src/ui/app.cpp \
+    src/main.cpp
+
+OBJS := $(patsubst %.c,$(OBJDIR)/%.o,$(C_SRCS)) \
+        $(patsubst %.cpp,$(OBJDIR)/%.o,$(CPP_SRCS))
+
+ASSETS     := assets/fonts/ui_regular.ttf assets/fonts/ui_bold.ttf assets/fonts/ui_mono.ttf assets/images/icon0.png
+LIBMODULES := sce_module/libc.prx sce_module/libSceFios2.prx
+
+.PHONY: all eboot pkg clean
+
+all: pkg
+
+eboot: $(EBOOT_OUT)
+
+pkg: $(PKG_OUT)
+
+$(OBJDIR)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -o $@ $<
+
+$(OBJDIR)/%.o: %.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -o $@ $<
+
+$(ELF_OUT): $(OBJS)
+	@mkdir -p $(dir $@)
+	$(LD) $(OBJS) -o $@ $(LDFLAGS)
+
+$(EBOOT_OUT): $(ELF_OUT)
+	$(CREATE_FSELF) -in=$(ELF_OUT) -out=$(OELF_OUT) --eboot "$@" --paid 0x3800000000000011
+
+sce_sys/param.sfo: Makefile.ps4
+	@mkdir -p sce_sys
+	$(PKGTOOL) sfo_new $@
+	$(PKGTOOL) sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 1
+	$(PKGTOOL) sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value '$(VERSION)'
+	$(PKGTOOL) sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value 0
+	$(PKGTOOL) sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gd'
+	$(PKGTOOL) sfo_setentry $@ CONTENT_ID --type Utf8 --maxsize 48 --value '$(CONTENT_ID)'
+	$(PKGTOOL) sfo_setentry $@ DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
+	$(PKGTOOL) sfo_setentry $@ SYSTEM_VER --type Integer --maxsize 4 --value 0
+	$(PKGTOOL) sfo_setentry $@ TITLE --type Utf8 --maxsize 128 --value '$(TITLE)'
+	$(PKGTOOL) sfo_setentry $@ TITLE_ID --type Utf8 --maxsize 12 --value '$(TITLE_ID)'
+	$(PKGTOOL) sfo_setentry $@ VERSION --type Utf8 --maxsize 8 --value '$(VERSION)'
+
+$(OUTDIR)/eboot.bin: $(EBOOT_OUT)
+	cp -f $< $@
+
+$(OUTDIR)/.staged_assets: $(OUTDIR)/eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png sce_sys/about/right.sprx $(LIBMODULES) $(ASSETS)
+	mkdir -p $(OUTDIR)/sce_sys/about $(OUTDIR)/sce_module $(OUTDIR)/assets/fonts $(OUTDIR)/assets/images
+	cp -f sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png $(OUTDIR)/sce_sys/
+	cp -f sce_sys/about/right.sprx $(OUTDIR)/sce_sys/about/
+	cp -f $(LIBMODULES) $(OUTDIR)/sce_module/
+	cp -f assets/fonts/ui_regular.ttf assets/fonts/ui_bold.ttf assets/fonts/ui_mono.ttf $(OUTDIR)/assets/fonts/
+	cp -f assets/images/icon0.png $(OUTDIR)/assets/images/
+	touch $@
+
+$(OUTDIR)/pkg.gp4: $(OUTDIR)/.staged_assets
+	cd $(OUTDIR) && $(CREATE_GP4) -out pkg.gp4 --content-id=$(CONTENT_ID) --files "eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png $(LIBMODULES) $(ASSETS)"
+
+$(PKG_OUT): $(OUTDIR)/pkg.gp4
+	cd $(OUTDIR) && $(PKGTOOL) pkg_build pkg.gp4 .
+
+clean:
+	rm -rf $(OUTDIR) sce_sys/param.sfo

@@ -1,0 +1,11 @@
+{
+  "name": "pkgi-ultimate",
+  "version": "1.0.0",
+  "description": "PS4 content catalog and homebrew manager (host simulator + test suite)",
+  "dependencies": [
+    "sdl2",
+    "freetype",
+    "curl",
+    "openssl"
+  ]
+}

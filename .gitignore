@@ -1,0 +1,53 @@
+# --- Build outputs ---
+build/
+out/
+bin/
+obj/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+CTestTestfile.cmake
+Testing/
+Makefile
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+*.elf
+*.oelf
+*.pdb
+*.ilk
+*.exp
+*.bmp
+
+# --- PS4 packaging intermediates ---
+eboot.bin
+pkg.gp4
+*.gp4
+*.pkg
+sce_sys/param.sfo
+
+# --- IDE / editor ---
+.vs/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# --- Local runtime & test data ---
+.pkgi_ultimate/
+pkgi_ultimate_data/
+*.log
+*.part
+*.tmp
+vcpkg_installed/
+
+# --- Keep bundled third-party headers/sources tracked ---
+!third_party/**/*.h
+!third_party/**/*.c
