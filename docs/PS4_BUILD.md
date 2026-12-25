@@ -81,6 +81,12 @@ If the toolchain's `PkgTool.Core` offers `pkg_listentries`, use it to inspect th
 - **PkgTool command syntax differs:** distributions have shipped different wrappers/versions. Check that installation's `PkgTool.Core` help and adjust its invocation; do not treat a generated GP4 or ELF as an installable PKG.
 - **App installs but does not boot:** check the firmware, required module versions, title metadata, and GoldHEN setup. A fake-signed package is not a Sony retail-signed package.
 
+## GitHub Actions artifact
+
+The workflow has a dedicated **PS4 PKG (OpenOrbis v0.5.4)** job. It downloads the official v0.5.4 LLVM 18 toolchain release, runs the same `Makefile.ps4` package target, checks that `eboot.bin` and the PKG are non-empty, and uploads them as the `pkgi-ultimate-PS4-Release` artifact. On version tags, the release workflow also attaches the raw `.pkg` alongside the platform archives.
+
+After a successful run, download the artifact from the run's **Artifacts** section. It contains the PKG and `eboot.bin` for inspection.
+
 ## Verification boundary
 
-This repository does not include the OpenOrbis SDK/toolchain, and CI only builds/tests the Linux and Windows host targets. The PS4 link, GP4/PKG generation, installation, boot, network TLS, input, sleep/restart recovery, and package-manager behavior must be checked with the actual OpenOrbis toolchain and a jailbroken console. No hardware verification is implied by this document.
+The GitHub Actions job is intended to verify cross-compilation and GP4/PKG generation with the official OpenOrbis v0.5.4 toolchain. It cannot verify that the app installs or runs correctly on a specific console. Installation, boot, network TLS, controller input, sleep/restart recovery, and GoldHEN behavior still require testing on a jailbroken PS4. No real-hardware verification is implied by a green CI run.

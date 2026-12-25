@@ -138,10 +138,67 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  ps4-package:
+    name: PS4 PKG (OpenOrbis v0.5.4)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install OpenOrbis compiler prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18
+
+      - name: Cache OpenOrbis PS4 Toolchain
+        id: openorbis-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/OpenOrbis
+          key: openorbis-v0.5.4-llvm18-linux-x64
+
+      - name: Download OpenOrbis PS4 Toolchain v0.5.4
+        if: steps.openorbis-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP"
+          curl --fail --location --retry 3 \
+            https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz \
+            --output "$RUNNER_TEMP/openorbis-toolchain.tar.gz"
+          tar -xzf "$RUNNER_TEMP/openorbis-toolchain.tar.gz" -C "$RUNNER_TEMP"
+          test -x "$RUNNER_TEMP/OpenOrbis/PS4Toolchain/bin/linux/create-fself"
+
+      - name: Build fake-signed PS4 package
+        shell: bash
+        run: |
+          set -euo pipefail
+          export OO_PS4_TOOLCHAIN="$RUNNER_TEMP/OpenOrbis/PS4Toolchain"
+          make -f Makefile.ps4 BUILD_TYPE=Release -j"$(nproc)" pkg
+
+      - name: Verify PS4 package outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s build/ps4/Release/eboot.bin
+          test -s build/ps4/Release/IV0000-PKGI90001_00-PKGIULTIMATE0000.pkg
+          ls -lh build/ps4/Release/eboot.bin build/ps4/Release/IV0000-PKGI90001_00-PKGIULTIMATE0000.pkg
+
+      - name: Upload PS4 package
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkgi-ultimate-PS4-Release
+          path: |
+            build/ps4/Release/IV0000-PKGI90001_00-PKGIULTIMATE0000.pkg
+            build/ps4/Release/eboot.bin
+          if-no-files-found: error
+          retention-days: 14
+
   release:
     name: Create tagged release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, ps4-package]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -163,6 +220,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: release-assets/*.zip
+          files: |
+            release-assets/*.zip
+            release-assets/pkgi-ultimate-PS4-Release/*.pkg
           generate_release_notes: true
           fail_on_unmatched_files: true

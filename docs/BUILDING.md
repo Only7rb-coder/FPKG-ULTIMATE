@@ -2,7 +2,7 @@
 
 ## 1. PlayStation 4 Cross-Compilation (Experimental)
 
-The OpenOrbis packaging process and its current verification limits are documented in [PS4_BUILD.md](PS4_BUILD.md). The PS4 target has not been built in CI or verified on hardware. Do not use this section as evidence of a working console release.
+The GitHub Actions workflow now has a dedicated OpenOrbis v0.5.4 job that builds and uploads the PS4 `.pkg` on each push/PR. The package generation is CI-verified when that job passes; installation and runtime on real hardware remain unverified. See [PS4_BUILD.md](PS4_BUILD.md) for the artifact and local build instructions.
 
 ```bash
 export OO_PS4_TOOLCHAIN=/path/to/PS4Toolchain

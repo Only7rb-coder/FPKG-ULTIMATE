@@ -29,6 +29,7 @@ CREATE_GP4   := $(QEMU_RUN) $(TOOLCHAIN)/bin/linux/create-gp4
 OUTDIR      := build/ps4/$(BUILD_TYPE)
 OBJDIR      := $(OUTDIR)/obj
 ELF_OUT     := $(OUTDIR)/pkgi_ultimate.elf
+OELF_OUT    := $(OUTDIR)/pkgi_ultimate.oelf
 EBOOT_OUT   := $(OUTDIR)/eboot.bin
 SFO_OUT     := $(OUTDIR)/sce_sys/param.sfo
 PKG_OUT     := $(OUTDIR)/$(CONTENT_ID).pkg
@@ -115,7 +116,7 @@ $(ELF_OUT): $(OBJS)
 # create-fself emits the bootable fake-signed eboot.bin directly. Keep all
 # generated metadata in the build tree; never mutate tracked sce_sys assets.
 $(EBOOT_OUT): $(ELF_OUT)
-	$(CREATE_FSELF) -in=$(ELF_OUT) -out=$@ --eboot --paid 0x3800000000000011
+	$(CREATE_FSELF) -in=$(ELF_OUT) -out=$(OELF_OUT) --eboot "$@" --paid 0x3800000000000011
 
 $(SFO_OUT): Makefile.ps4
 	@mkdir -p $(dir $@)
@@ -141,7 +142,7 @@ $(OUTDIR)/.staged_assets: $(EBOOT_OUT) $(SFO_OUT) sce_sys/icon0.png sce_sys/pic1
 	touch $@
 
 $(OUTDIR)/pkg.gp4: $(OUTDIR)/.staged_assets
-	cd $(OUTDIR) && $(CREATE_GP4) -out=pkg.gp4 --content-id=$(CONTENT_ID) --files "eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png sce_module/libc.prx sce_module/libSceFios2.prx assets/fonts/ui_regular.ttf assets/fonts/ui_bold.ttf assets/fonts/ui_mono.ttf assets/images/icon0.png"
+	cd $(OUTDIR) && $(CREATE_GP4) -out pkg.gp4 --content-id=$(CONTENT_ID) --files "eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png sce_module/libc.prx sce_module/libSceFios2.prx assets/fonts/ui_regular.ttf assets/fonts/ui_bold.ttf assets/fonts/ui_mono.ttf assets/images/icon0.png"
 
 $(PKG_OUT): $(OUTDIR)/pkg.gp4
 	cd $(OUTDIR) && $(PKGTOOL) pkg_build pkg.gp4 .

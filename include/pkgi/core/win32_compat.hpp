@@ -67,7 +67,7 @@ using ssize_t = _ssize_t;
 #endif
 
 // POSIX rename() atomically replaces an existing destination; _rename() does not.
-#define rename(a, b) ::pkgi_win32_rename_replace((a), (b))
+#define rename(a, b) pkgi_win32_rename_replace((a), (b))
 
 struct dirent {
     char d_name[260]{};

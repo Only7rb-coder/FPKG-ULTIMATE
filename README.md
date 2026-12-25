@@ -49,7 +49,7 @@ scripts\build_windows.bat
 
 ### PS4 Homebrew Build (Experimental)
 
-The repository includes an OpenOrbis packaging path, but the PS4 application has **not been verified on real hardware**. Review [PS4 Build](docs/PS4_BUILD.md) and [On-device Usage](docs/ON_DEVICE_USAGE.md) for requirements, build commands, limitations, and the manual install checklist. A generated fake-signed package is not suitable for stock consoles.
+GitHub Actions builds a PS4 `.pkg` with OpenOrbis v0.5.4 and uploads it as the `pkgi-ultimate-PS4-Release` artifact when the workflow succeeds. The PS4 application is still **unverified on real hardware**. Review [PS4 Build](docs/PS4_BUILD.md) and [On-device Usage](docs/ON_DEVICE_USAGE.md) for requirements, artifact download, limitations, and installation steps. A fake-signed package is not suitable for stock consoles.
 
 ## 📦 Installation
 
