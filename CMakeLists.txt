@@ -68,7 +68,7 @@ endif()
 # ------------------------------------------------------------------
 # Dependencies
 # ------------------------------------------------------------------
-find_package(SDL2 REQUIRED)
+find_package(SDL2 CONFIG REQUIRED)
 find_package(Freetype REQUIRED)
 find_package(CURL REQUIRED)
 find_package(OpenSSL REQUIRED)
@@ -179,7 +179,10 @@ if(PKGI_BUILD_TESTS)
 endif()
 
 add_executable(pkgi_ultimate src/main.cpp)
-target_link_libraries(pkgi_ultimate PRIVATE pkgi_lib)
+target_link_libraries(pkgi_ultimate PRIVATE
+    $<TARGET_NAME_IF_EXISTS:SDL2::SDL2main>
+    pkgi_lib
+)
 
 # ------------------------------------------------------------------
 # Installation
