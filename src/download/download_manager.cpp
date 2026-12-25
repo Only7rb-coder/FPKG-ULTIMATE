@@ -420,7 +420,12 @@ void DownloadManager::run_task(const std::string& task_id, std::shared_ptr<Activ
             return;
         }
         if (existing_offset > 0) {
-            if (::lseek(fd, static_cast<off_t>(existing_offset), SEEK_SET) < 0) {
+#if defined(_WIN32)
+            const auto seek_result = ::_lseeki64(fd, static_cast<int64_t>(existing_offset), SEEK_SET);
+#else
+            const auto seek_result = ::lseek(fd, static_cast<off_t>(existing_offset), SEEK_SET);
+#endif
+            if (seek_result < 0) {
                 ::close(fd);
                 fs::remove_file(snapshot.temp_path);
                 std::lock_guard<std::mutex> lock(mu_);

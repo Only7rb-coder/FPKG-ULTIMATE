@@ -8,7 +8,6 @@
 #include <cstring>
 
 #if defined(_WIN32)
-#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include "pkgi/core/win32_compat.hpp"

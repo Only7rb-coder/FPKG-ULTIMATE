@@ -31,7 +31,6 @@ using ssize_t = SSIZE_T;
 #else
 using ssize_t = _ssize_t;
 #endif
-using off_t = int64_t;
 
 #ifndef S_ISREG
 #define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
@@ -45,7 +44,7 @@ using off_t = int64_t;
 #define open _open
 #define write _write
 #define close _close
-#define lseek _lseek64
+#define lseek _lseeki64
 #define ftruncate(fd, sz) _chsize_s((fd), (sz))
 #define unlink _unlink
 #define fsync(fd) _commit(fd)
@@ -68,7 +67,7 @@ using off_t = int64_t;
 #endif
 
 // POSIX rename() atomically replaces an existing destination; _rename() does not.
-#define rename(a, b) ::pkgi::win32_rename_replace((a), (b))
+#define rename(a, b) ::pkgi_win32_rename_replace((a), (b))
 
 struct dirent {
     char d_name[260]{};
@@ -104,6 +103,8 @@ struct DirHandle {
 
 } // namespace win32_detail
 } // namespace pkgi
+
+using DIR = pkgi::win32_detail::DirHandle;
 
 struct statvfs {
     unsigned long f_bsize = 4096;
