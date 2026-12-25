@@ -174,6 +174,8 @@ if(PKGI_BUILD_TESTS)
     # Add tests to CTest
     include(CTest)
     add_test(NAME pkgi_all_tests COMMAND pkgi_tests)
+    set_tests_properties(pkgi_all_tests PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 endif()
 
 add_executable(pkgi_ultimate src/main.cpp)
