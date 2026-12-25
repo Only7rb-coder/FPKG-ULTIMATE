@@ -134,7 +134,7 @@ $(SFO_OUT): Makefile.ps4
 
 $(OUTDIR)/.staged_assets: $(EBOOT_OUT) $(SFO_OUT) sce_sys/icon0.png sce_sys/pic1.png sce_sys/about/right.sprx $(LIBMODULES) $(ASSETS)
 	mkdir -p $(OUTDIR)/sce_sys/about $(OUTDIR)/sce_module $(OUTDIR)/assets/fonts $(OUTDIR)/assets/images
-	cp -f $(SFO_OUT) sce_sys/icon0.png sce_sys/pic1.png $(OUTDIR)/sce_sys/
+	cp -f sce_sys/icon0.png sce_sys/pic1.png $(OUTDIR)/sce_sys/
 	cp -f sce_sys/about/right.sprx $(OUTDIR)/sce_sys/about/
 	cp -f $(LIBMODULES) $(OUTDIR)/sce_module/
 	cp -f assets/fonts/ui_regular.ttf assets/fonts/ui_bold.ttf assets/fonts/ui_mono.ttf $(OUTDIR)/assets/fonts/
