@@ -260,7 +260,14 @@ HttpResponse HttpClient::get_stream(const std::string& url,
         sceHttpSetConnectTimeOut(tpl, timeout_us);
         sceHttpSetResolveTimeOut(tpl, timeout_us);
         sceHttpSetSendTimeOut(tpl, timeout_us);
-        sceHttpSetRecvTimeOut(tpl, recv_us);
+        // The v0.5.4 OpenOrbis header leaves this imported API unprototyped.
+        // Its SceHttp ABI matches the other template timeout setters.
+        using SetRecvTimeoutFn = int32_t (*)(int32_t, uint32_t);
+        auto set_recv_timeout = reinterpret_cast<SetRecvTimeoutFn>(&sceHttpSetRecvTimeOut);
+        int32_t timeout_ret = set_recv_timeout(tpl, recv_us);
+        if (timeout_ret < 0) {
+            Logger::instance().warn("HTTP", fmt_hex_err("sceHttpSetRecvTimeOut failed", timeout_ret));
+        }
 
         int32_t conn = sceHttpCreateConnectionWithURL(tpl, active_url.c_str(), true);
         if (conn < 0) {
