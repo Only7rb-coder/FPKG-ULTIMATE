@@ -147,7 +147,9 @@ void Application::shutdown() {
 
 int Application::run() {
     if (!initialized_) return 1;
+    Logger::instance().info("App", "Entering UI event/render loop");
     uint32_t last_ticks = SDL_GetTicks();
+    bool first_frame = true;
 
     while (!quit_requested_) {
         uint32_t now = SDL_GetTicks();
@@ -166,6 +168,13 @@ int Application::run() {
 
         update(dt);
         render_frame();
+        if (first_frame) {
+            first_frame = false;
+            Logger::instance().info("App", "First UI frame completed");
+#if defined(__PS4__)
+            send_ps4_notification("PKGi+ Ultimate: first UI frame rendered");
+#endif
+        }
 
         uint32_t frame_ms = SDL_GetTicks() - now;
         if (frame_ms < 16) {

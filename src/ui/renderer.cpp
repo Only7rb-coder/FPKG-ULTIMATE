@@ -2,6 +2,7 @@
 
 #include "pkgi/core/fs_utils.hpp"
 #include "pkgi/core/logger.hpp"
+#include "pkgi/core/ps4_notify.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -171,7 +172,16 @@ void UiRenderer::begin_frame(const ThemePalette& theme) {
 void UiRenderer::end_frame() {
     if (using_software_surface_) {
         if (window_) {
-            SDL_UpdateWindowSurface(window_);
+            int rc = SDL_UpdateWindowSurface(window_);
+            static bool update_failure_logged = false;
+            if (rc != 0 && !update_failure_logged) {
+                update_failure_logged = true;
+                const std::string error = std::string("SDL_UpdateWindowSurface failed: ") + SDL_GetError();
+                Logger::instance().error("UI", error);
+#if defined(__PS4__)
+                send_ps4_notification("PKGi+ Ultimate: display update failed");
+#endif
+            }
         }
     } else {
         SDL_RenderPresent(renderer_);
