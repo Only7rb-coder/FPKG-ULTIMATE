@@ -38,13 +38,16 @@ include/pkgi/ & src/
 4. **Atomic Persistence (`fs::write_file_atomic`)**: Every settings file, database state file, and cached catalog is written to `<path>.tmp`, flushed via `fsync()`, and swapped into place via POSIX `rename()`.
 5. **Download Integrity (`DownloadManager`)**: Streams into `<dest>.part`, enforces `statvfs` free-space reserves before starting, verifies expected `SHA-256` (constant-time hex comparison) when provided, and deletes corrupt `.part` files on mismatch rather than promoting them.
 
-## 5. Dual-Target Platform Abstraction
+## 5. Platform Integration Status
 
 | Subsystem | PlayStation 4 (`__PS4__`) | Linux Host (`!__PS4__`) |
 |---|---|---|
-| Rendering | OpenOrbis `libSDL2.a` (`SDL_GetWindowSurface` + `SDL_CreateSoftwareRenderer`) | Native SDL2 hardware/software renderer (supports `SDL_VIDEODRIVER=dummy`) |
-| Typography | `libSceFreeType.so` (`ORBIS_SYSMODULE_FREETYPE_OL`, `<proto-include.h>`) | System `libfreetype` |
-| Networking / TLS | `libSceNet` / `libSceNetCtl` / `libSceSsl` / `libSceHttp` | `libcurl` + OpenSSL |
-| Controller Input | `libScePad` (`scePadReadState`, `ORBIS_PAD_BUTTON_*`) | `SDL_GameController` + Keyboard DualShock 4 mirror |
-| Persistent Root | `/data/pkgi_ultimate` | `$HOME/.local/share/pkgi_ultimate` (or `--data-dir`) |
-| Bundled Assets | `/app0/assets` | `./assets` (or `--asset-dir`) |
+| Rendering | SDL2 window/surface/software renderer; requires a compatible SDL2 build in the OpenOrbis toolchain. Not hardware-validated. | Native SDL2 hardware/software renderer (supports `SDL_VIDEODRIVER=dummy`) |
+| Typography | OpenOrbis FreeType interface (`ORBIS_SYSMODULE_FREETYPE_OL`, `<proto-include.h>`); runtime loading is unverified. | System FreeType |
+| Networking / TLS | Guarded `libSceNet` / `libSceNetCtl` / `libSceSsl` / `libSceHttp` backend; target API and TLS behavior need console testing. | `libcurl` + OpenSSL |
+| Controller Input | Currently SDL joystick/controller events; no direct `scePadReadState` implementation. | `SDL_GameController` + keyboard map |
+| Persistent Root | `/data/pkgi_ultimate` | `$HOME/.pkgi_ultimate` or environment override |
+| Bundled Assets | `/app0/assets` | `./assets` or `--asset-dir` |
+| Package install | User installs completed PKGs through the console package installer; the app does not invoke an installer API. | Not applicable |
+
+This table intentionally describes the implementation in the source rather than planned APIs. See [PS4_BUILD.md](PS4_BUILD.md) and [ON_DEVICE_USAGE.md](ON_DEVICE_USAGE.md) for the unverified portions and a hardware test checklist.

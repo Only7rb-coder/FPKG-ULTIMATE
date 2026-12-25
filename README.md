@@ -47,6 +47,10 @@ scripts\build_windows.bat
 ./scripts/run_tests.sh
 ```
 
+### PS4 Homebrew Build (Experimental)
+
+The repository includes an OpenOrbis packaging path, but the PS4 application has **not been verified on real hardware**. Review [PS4 Build](docs/PS4_BUILD.md) and [On-device Usage](docs/ON_DEVICE_USAGE.md) for requirements, build commands, limitations, and the manual install checklist. A generated fake-signed package is not suitable for stock consoles.
+
 ## 📦 Installation
 
 ### Linux

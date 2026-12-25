@@ -23,6 +23,15 @@ scripts\build_windows.bat Release
 ./scripts/run_tests.sh
 ```
 
+### Build for PS4 (Experimental)
+
+See [PS4_BUILD.md](PS4_BUILD.md) for the OpenOrbis prerequisites and package flow. Real-console compatibility is unverified; read [ON_DEVICE_USAGE.md](ON_DEVICE_USAGE.md) before installing.
+
+```bash
+export OO_PS4_TOOLCHAIN=/path/to/PS4Toolchain
+./scripts/build_ps4.sh Release
+```
+
 ### Run Application
 ```bash
 ./build/host/Release/pkgi_ultimate --data-dir /path/to/data --asset-dir /path/to/assets

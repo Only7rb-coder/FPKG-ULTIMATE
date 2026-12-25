@@ -1,5 +1,5 @@
-# PKGi+ Ultimate — PlayStation 4 (OpenOrbis SDK v0.5.4 / LLVM 18) Build Configuration
-# Supports BUILD_TYPE=Release (default) or BUILD_TYPE=Debug
+# PKGi+ Ultimate — PlayStation 4 (OpenOrbis PS4 Toolchain) packaging build.
+# Release is the default; use BUILD_TYPE=Debug for symbols and debug logging.
 
 TITLE       := PKGi+ Ultimate
 VERSION     := 01.00
@@ -7,12 +7,12 @@ TITLE_ID    := PKGI90001
 CONTENT_ID  := IV0000-PKGI90001_00-PKGIULTIMATE0000
 
 BUILD_TYPE  ?= Release
-TOOLCHAIN   ?= /opt/OpenOrbis/PS4Toolchain
+TOOLCHAIN   ?= $(if $(OO_PS4_TOOLCHAIN),$(OO_PS4_TOOLCHAIN),/opt/OpenOrbis/PS4Toolchain)
 
-# Auto-select clang-18 / ld.lld-18 if installed alongside generic names
-CC          := $(shell command -v clang-18 || command -v clang)
-CXX         := $(shell command -v clang++-18 || command -v clang++)
-LD          := $(shell command -v ld.lld-18 || command -v ld.lld)
+# Keep these overridable for custom OpenOrbis/LLVM installations.
+PS4_CC      ?= $(shell command -v clang-18 || command -v clang)
+PS4_CXX     ?= $(shell command -v clang++-18 || command -v clang++)
+PS4_LD      ?= $(shell command -v ld.lld-18 || command -v ld.lld)
 
 HOST_ARCH   := $(shell uname -m)
 ifeq ($(HOST_ARCH),aarch64)
@@ -29,8 +29,8 @@ CREATE_GP4   := $(QEMU_RUN) $(TOOLCHAIN)/bin/linux/create-gp4
 OUTDIR      := build/ps4/$(BUILD_TYPE)
 OBJDIR      := $(OUTDIR)/obj
 ELF_OUT     := $(OUTDIR)/pkgi_ultimate.elf
-OELF_OUT    := $(OUTDIR)/pkgi_ultimate.oelf
 EBOOT_OUT   := $(OUTDIR)/eboot.bin
+SFO_OUT     := $(OUTDIR)/sce_sys/param.sfo
 PKG_OUT     := $(OUTDIR)/$(CONTENT_ID).pkg
 
 LIBS := -lc -lkernel -lc++ -lc++abi -lpthread -lm \
@@ -90,7 +90,7 @@ OBJS := $(patsubst %.c,$(OBJDIR)/%.o,$(C_SRCS)) \
 ASSETS     := assets/fonts/ui_regular.ttf assets/fonts/ui_bold.ttf assets/fonts/ui_mono.ttf assets/images/icon0.png
 LIBMODULES := sce_module/libc.prx sce_module/libSceFios2.prx
 
-.PHONY: all eboot pkg clean
+.PHONY: all eboot pkg clean toolchain-check
 
 all: pkg
 
@@ -98,23 +98,27 @@ eboot: $(EBOOT_OUT)
 
 pkg: $(PKG_OUT)
 
+$(OBJS) $(SFO_OUT): | toolchain-check
+
 $(OBJDIR)/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -o $@ $<
+	$(PS4_CC) $(CFLAGS) -o $@ $<
 
 $(OBJDIR)/%.o: %.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -o $@ $<
+	$(PS4_CXX) $(CXXFLAGS) -o $@ $<
 
 $(ELF_OUT): $(OBJS)
 	@mkdir -p $(dir $@)
-	$(LD) $(OBJS) -o $@ $(LDFLAGS)
+	$(PS4_LD) $(OBJS) -o $@ $(LDFLAGS)
 
+# create-fself emits the bootable fake-signed eboot.bin directly. Keep all
+# generated metadata in the build tree; never mutate tracked sce_sys assets.
 $(EBOOT_OUT): $(ELF_OUT)
-	$(CREATE_FSELF) -in=$(ELF_OUT) -out=$(OELF_OUT) --eboot "$@" --paid 0x3800000000000011
+	$(CREATE_FSELF) -in=$(ELF_OUT) -out=$@ --eboot --paid 0x3800000000000011
 
-sce_sys/param.sfo: Makefile.ps4
-	@mkdir -p sce_sys
+$(SFO_OUT): Makefile.ps4
+	@mkdir -p $(dir $@)
 	$(PKGTOOL) sfo_new $@
 	$(PKGTOOL) sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 1
 	$(PKGTOOL) sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value '$(VERSION)'
@@ -127,12 +131,9 @@ sce_sys/param.sfo: Makefile.ps4
 	$(PKGTOOL) sfo_setentry $@ TITLE_ID --type Utf8 --maxsize 12 --value '$(TITLE_ID)'
 	$(PKGTOOL) sfo_setentry $@ VERSION --type Utf8 --maxsize 8 --value '$(VERSION)'
 
-$(OUTDIR)/eboot.bin: $(EBOOT_OUT)
-	cp -f $< $@
-
-$(OUTDIR)/.staged_assets: $(OUTDIR)/eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png sce_sys/about/right.sprx $(LIBMODULES) $(ASSETS)
+$(OUTDIR)/.staged_assets: $(EBOOT_OUT) $(SFO_OUT) sce_sys/icon0.png sce_sys/pic1.png sce_sys/about/right.sprx $(LIBMODULES) $(ASSETS)
 	mkdir -p $(OUTDIR)/sce_sys/about $(OUTDIR)/sce_module $(OUTDIR)/assets/fonts $(OUTDIR)/assets/images
-	cp -f sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png $(OUTDIR)/sce_sys/
+	cp -f $(SFO_OUT) sce_sys/icon0.png sce_sys/pic1.png $(OUTDIR)/sce_sys/
 	cp -f sce_sys/about/right.sprx $(OUTDIR)/sce_sys/about/
 	cp -f $(LIBMODULES) $(OUTDIR)/sce_module/
 	cp -f assets/fonts/ui_regular.ttf assets/fonts/ui_bold.ttf assets/fonts/ui_mono.ttf $(OUTDIR)/assets/fonts/
@@ -140,10 +141,19 @@ $(OUTDIR)/.staged_assets: $(OUTDIR)/eboot.bin sce_sys/param.sfo sce_sys/icon0.pn
 	touch $@
 
 $(OUTDIR)/pkg.gp4: $(OUTDIR)/.staged_assets
-	cd $(OUTDIR) && $(CREATE_GP4) -out pkg.gp4 --content-id=$(CONTENT_ID) --files "eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png $(LIBMODULES) $(ASSETS)"
+	cd $(OUTDIR) && $(CREATE_GP4) -out=pkg.gp4 --content-id=$(CONTENT_ID) --files "eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png sce_module/libc.prx sce_module/libSceFios2.prx assets/fonts/ui_regular.ttf assets/fonts/ui_bold.ttf assets/fonts/ui_mono.ttf assets/images/icon0.png"
 
 $(PKG_OUT): $(OUTDIR)/pkg.gp4
 	cd $(OUTDIR) && $(PKGTOOL) pkg_build pkg.gp4 .
 
+# Fail with a clear error before spending time compiling with a missing SDK.
+toolchain-check:
+	@test -x "$(TOOLCHAIN)/bin/linux/create-fself" || { echo "OpenOrbis create-fself not found under $(TOOLCHAIN)" >&2; exit 1; }
+	@test -x "$(TOOLCHAIN)/bin/linux/create-gp4" || { echo "OpenOrbis create-gp4 not found under $(TOOLCHAIN)" >&2; exit 1; }
+	@test -x "$(PKGTOOL)" || { echo "PkgTool not found at $(PKGTOOL)" >&2; exit 1; }
+	@test -n "$(PS4_CC)" && command -v "$(firstword $(PS4_CC))" >/dev/null || { echo "clang not found; set PS4_CC" >&2; exit 1; }
+	@test -n "$(PS4_CXX)" && command -v "$(firstword $(PS4_CXX))" >/dev/null || { echo "clang++ not found; set PS4_CXX" >&2; exit 1; }
+	@test -n "$(PS4_LD)" && command -v "$(firstword $(PS4_LD))" >/dev/null || { echo "ld.lld not found; set PS4_LD" >&2; exit 1; }
+
 clean:
-	rm -rf $(OUTDIR) sce_sys/param.sfo
+	rm -rf $(OUTDIR)

@@ -5,7 +5,38 @@ project(PKGi_Ultimate VERSION 1.0.0 LANGUAGES C CXX)
 # Build Options
 # ------------------------------------------------------------------
 option(PKGI_BUILD_TESTS "Build test suite" ON)
-option(PKGI_ENABLE_PS4_TOOLCHAIN "Enable PS4 toolchain support" OFF)
+option(PKGI_ENABLE_PS4_TOOLCHAIN "Build the PS4 package through Makefile.ps4" OFF)
+
+# The OpenOrbis link and packaging steps are maintained in Makefile.ps4. Reuse
+# that exact pipeline from CMake rather than keeping two divergent link recipes.
+if(PKGI_ENABLE_PS4_TOOLCHAIN)
+    set(PKGI_OPENORBIS_TOOLCHAIN_ROOT "$ENV{OO_PS4_TOOLCHAIN}" CACHE PATH
+        "OpenOrbis PS4Toolchain root")
+    if(NOT PKGI_OPENORBIS_TOOLCHAIN_ROOT)
+        set(PKGI_OPENORBIS_TOOLCHAIN_ROOT "/opt/OpenOrbis/PS4Toolchain")
+    endif()
+    if(NOT CMAKE_BUILD_TYPE)
+        set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+    endif()
+    find_program(PKGI_MAKE_EXECUTABLE NAMES gmake make REQUIRED)
+
+    set(PKGI_PS4_OUTDIR "${CMAKE_SOURCE_DIR}/build/ps4/${CMAKE_BUILD_TYPE}")
+    set(PKGI_PS4_PKG "${PKGI_PS4_OUTDIR}/IV0000-PKGI90001_00-PKGIULTIMATE0000.pkg")
+    add_custom_target(ps4_pkg
+        COMMAND "${CMAKE_COMMAND}" -E env
+            "OO_PS4_TOOLCHAIN=${PKGI_OPENORBIS_TOOLCHAIN_ROOT}"
+            "${PKGI_MAKE_EXECUTABLE}" -f Makefile.ps4
+            "BUILD_TYPE=${CMAKE_BUILD_TYPE}" pkg
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        BYPRODUCTS
+            "${PKGI_PS4_OUTDIR}/eboot.bin"
+            "${PKGI_PS4_PKG}"
+        USES_TERMINAL
+        COMMENT "Building OpenOrbis PS4 eboot.bin and fake-signed PKG")
+    add_custom_target(pkgi_ultimate DEPENDS ps4_pkg)
+    message(STATUS "PS4 build delegated to Makefile.ps4 using ${PKGI_OPENORBIS_TOOLCHAIN_ROOT}")
+    return()
+endif()
 
 # ------------------------------------------------------------------
 # Build Type
@@ -46,7 +77,6 @@ find_package(OpenSSL REQUIRED)
 # Source Files
 # ------------------------------------------------------------------
 set(SOURCES
-    src/main.cpp
     src/core/types.cpp
     src/core/zip_extractor.cpp
     src/core/url_validator.cpp
@@ -92,6 +122,10 @@ set(HEADERS
     include/pkgi/goldhen/goldhen_manager.hpp
 )
 
+# yyjson is part of the application, not test-only code.
+add_library(yyjson STATIC third_party/yyjson/yyjson.c)
+target_include_directories(yyjson PUBLIC third_party/yyjson)
+
 # ------------------------------------------------------------------
 # Library Target
 # ------------------------------------------------------------------
@@ -102,6 +136,7 @@ target_include_directories(pkgi_lib PUBLIC
     ${CMAKE_SOURCE_DIR}/third_party/stb
 )
 target_link_libraries(pkgi_lib
+    yyjson
     SDL2::SDL2
     Freetype::Freetype
     CURL::libcurl
@@ -114,10 +149,6 @@ target_link_libraries(pkgi_lib
 # ------------------------------------------------------------------
 if(PKGI_BUILD_TESTS)
     enable_testing()
-    
-    # YYJSON library
-    add_library(yyjson STATIC third_party/yyjson/yyjson.c)
-    target_include_directories(yyjson PUBLIC third_party/yyjson)
     
     # Test executable
     add_executable(pkgi_tests
@@ -140,24 +171,13 @@ if(PKGI_BUILD_TESTS)
         OpenSSL::Crypto
     )
     
-    # Test executable
-    add_executable(pkgi_ultimate
-        src/main.cpp
-    )
-    
-    target_link_libraries(pkgi_ultimate
-        pkgi_lib
-        SDL2::SDL2
-        Freetype::Freetype
-        CURL::libcurl
-        OpenSSL::SSL
-        OpenSSL::Crypto
-    )
-    
     # Add tests to CTest
     include(CTest)
     add_test(NAME pkgi_all_tests COMMAND pkgi_tests)
 endif()
+
+add_executable(pkgi_ultimate src/main.cpp)
+target_link_libraries(pkgi_ultimate PRIVATE pkgi_lib)
 
 # ------------------------------------------------------------------
 # Installation
@@ -165,14 +185,6 @@ endif()
 install(TARGETS pkgi_ultimate
     RUNTIME DESTINATION bin
 )
-
-# ------------------------------------------------------------------
-# PS4 Toolchain (optional)
-# ------------------------------------------------------------------
-if(PKGI_ENABLE_PS4_TOOLCHAIN)
-    message(STATUS "PS4 toolchain enabled")
-    # TODO: Add PS4 toolchain configuration
-endif()
 
 # ------------------------------------------------------------------
 # Output Info
