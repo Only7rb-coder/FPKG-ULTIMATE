@@ -170,6 +170,21 @@ jobs:
           tar -xzf "$RUNNER_TEMP/openorbis-toolchain.tar.gz" -C "$RUNNER_TEMP"
           test -x "$RUNNER_TEMP/OpenOrbis/PS4Toolchain/bin/linux/create-fself"
 
+      - name: Install legacy runtimes required by OpenOrbis PkgTool
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 \
+            https://security.ubuntu.com/ubuntu/pool/main/i/icu/libicu66_66.1-2ubuntu2.1_amd64.deb \
+            --output libicu66.deb
+          curl --fail --location --retry 3 \
+            https://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb \
+            --output libssl1.1.deb
+          echo "00d0de456134668f41bd9ea308a076bc0a6a805180445af8a37209d433f41efe  libicu66.deb" | sha256sum --check
+          echo "7cf39d70a639017d1dd7c8d36daa2258063608688e449fddf40ffdd46f992a78  libssl1.1.deb" | sha256sum --check
+          sudo dpkg -i libicu66.deb libssl1.1.deb
+
       - name: Build fake-signed PS4 package
         shell: bash
         run: |

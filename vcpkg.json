@@ -2,6 +2,7 @@
   "name": "pkgi-ultimate",
   "version": "1.0.0",
   "description": "PS4 content catalog and homebrew manager (host simulator + test suite)",
+  "builtin-baseline": "a95ba287187566a655f902c5f398af17fffdcacf",
   "dependencies": [
     "sdl2",
     "freetype",
