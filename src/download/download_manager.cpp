@@ -543,7 +543,18 @@ void DownloadManager::run_task(const std::string& task_id, std::shared_ptr<Activ
                 return;
             }
         } else {
-            (void)::ftruncate(fd, 0);
+            const int trunc_rc = static_cast<int>(::ftruncate(fd, 0));
+            if (trunc_rc != 0) {
+                ::close(fd);
+                std::lock_guard<std::mutex> lock(mu_);
+                for (auto& t : tasks_) {
+                    if (t.task_id == task_id) {
+                        t.state = DownloadState::Failed;
+                        t.error_message = "Failed to truncate temporary file";
+                    }
+                }
+                return;
+            }
         }
 
         // Bound the HTTP response to the remaining declared size (+ small tolerance),

@@ -135,7 +135,7 @@ target_include_directories(pkgi_lib PUBLIC
     ${CMAKE_SOURCE_DIR}/third_party/yyjson
     ${CMAKE_SOURCE_DIR}/third_party/stb
 )
-target_link_libraries(pkgi_lib PRIVATE
+target_link_libraries(pkgi_lib PUBLIC
     yyjson
     SDL2::SDL2
     Freetype::Freetype
