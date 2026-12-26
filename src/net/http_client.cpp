@@ -353,7 +353,7 @@ HttpResponse HttpClient::get_stream_impl(const std::string& url,
             sceHttpDeleteConnection(conn);
             sceHttpDeleteTemplate(tpl);
 
-            std::string next_url = resolve_redirect_url(active_url, loc, ctx.url_opts);
+            std::string next_url = resolve_redirect_url(active_url, loc, uopts);
             if (next_url.empty() || !UrlValidator::validate(next_url, nullptr, &resp.error, uopts)) {
                 resp.error = "Blocked unsafe HTTP redirect target";
                 return resp;
