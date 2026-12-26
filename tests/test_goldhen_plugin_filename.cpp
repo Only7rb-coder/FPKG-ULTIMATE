@@ -16,8 +16,13 @@ PKGI_TEST(plugin_filename_rejects_path_traversal) {
 }
 
 PKGI_TEST(plugin_filename_rejects_control_chars) {
-    PKGI_EXPECT(!GoldHenManager::is_safe_plugin_filename("bad\x00plugin.prx"));
+    // String literal truncates at \x00, so build explicitly
+    std::string with_null = "bad";
+    with_null.push_back('\0');
+    with_null += "plugin.prx";
+    PKGI_EXPECT(!GoldHenManager::is_safe_plugin_filename(with_null));
     PKGI_EXPECT(!GoldHenManager::is_safe_plugin_filename("malicious" "\n" "name.prx"));
+    PKGI_EXPECT(!GoldHenManager::is_safe_plugin_filename("tab\there.prx"));
 }
 
 PKGI_TEST(plugin_filename_extends_to_unicode) {

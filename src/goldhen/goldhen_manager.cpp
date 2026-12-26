@@ -106,6 +106,10 @@ bool GoldHenManager::is_safe_plugin_filename(const std::string& name) {
     for (unsigned char c : name) {
         const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
                         (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '+' || c == ' ' ||
+                        c == '(' || c == ')' ||
+                        // UTF-8 continuation bytes (0x80-0xBF) for multibyte chars
+                        (c >= 0x80 && c <= 0xBF) ||
+                        // ISO-8859-1 Latin-1 lead bytes
                         (c >= 0xC0 && c <= 0xD7) || (c >= 0xD8 && c <= 0xF6) || (c >= 0xF8 && c <= 0xFF);
         if (!ok) return false;
     }
