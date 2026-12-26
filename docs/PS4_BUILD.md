@@ -56,7 +56,7 @@ Generated SFO data and staged assets live under `build/ps4/<configuration>/`; th
 
 ## Package contents and metadata
 
-The build creates `param.sfo` with title ID `PKGI90001`, content ID `IV0000-PKGI90001_00-PKGIULTIMATE0000`, title `PKGi+ Ultimate`, and version `01.00`. It stages the generated `eboot.bin`, `icon0.png`, `pic1.png`, bundled fonts, the current `sce_sys/about/right.sprx`, and the repository's `sce_module` PRXs into a GP4 project before invoking `PkgTool`.
+The build creates `param.sfo` with title ID `PKGI90001`, content ID `IV0000-PKGI90001_00-PKGIULTIMATE0000`, title `PKGi+ Ultimate`, and version `01.00`. It stages the generated `eboot.bin`, `icon0.png`, bundled fonts, the current `sce_sys/about/right.sprx`, and the repository's `sce_module` PRXs into a GP4 project before invoking `PkgTool`. The optional `pic1.png` launch splash is deliberately omitted so the console does not remain on the large-title splash while the app starts.
 
 Do not replace SDK PRXs with files from an unrelated firmware/toolchain. Confirm the provenance and licensing of PRX files before redistributing a package.
 

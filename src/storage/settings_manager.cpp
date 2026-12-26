@@ -5,6 +5,7 @@
 #include "yyjson.h"
 
 #include <algorithm>
+#include <cstring>
 
 namespace pkgi {
 
@@ -138,6 +139,15 @@ bool SettingsManager::save() const {
 
     std::string err;
     bool ok = fs::atomic_write_file(config_path_, json, len, err);
+    if (ok) {
+        std::string persisted;
+        if (!fs::read_file_bytes(config_path_, persisted, len) || persisted.size() != len ||
+            std::memcmp(persisted.data(), json, len) != 0) {
+            err = "Settings file read-back verification failed";
+            fs::remove_file(config_path_);
+            ok = false;
+        }
+    }
     std::free(json);
     if (!ok) {
         Logger::instance().error("Settings", "Failed saving settings: " + err);

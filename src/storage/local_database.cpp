@@ -36,7 +36,21 @@ std::string LocalDatabase::catalog_cache_path(const std::string& source_id) cons
 bool LocalDatabase::save_catalog_cache(const std::string& source_id,
                                        const std::string& validated_json,
                                        std::string& out_error) {
-    return fs::atomic_write_string(catalog_cache_path(source_id), validated_json, out_error);
+    const std::string path = catalog_cache_path(source_id);
+    if (!fs::atomic_write_string(path, validated_json, out_error)) {
+        return false;
+    }
+
+    // Verify the committed bytes so interrupted or faulty storage writes do not
+    // leave a truncated cache that breaks the next offline startup.
+    std::string persisted_json;
+    if (!fs::read_file_bytes(path, persisted_json, validated_json.size()) ||
+        persisted_json != validated_json) {
+        out_error = "Catalog cache read-back verification failed";
+        fs::remove_file(path);
+        return false;
+    }
+    return true;
 }
 
 bool LocalDatabase::load_catalog_cache(const std::string& source_id,

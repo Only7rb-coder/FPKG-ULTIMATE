@@ -122,7 +122,16 @@ void CatalogManager::load_cached_for_source_locked(CatalogSource& src) {
             src.status = SyncStatus::UsingCache;
         }
     } else {
-        Logger::instance().warn("Catalog", "Cached JSON invalid for " + src.id + ": " + rep.error_message);
+        Logger::instance().warn("Catalog", "Discarding corrupt cached JSON for " + src.id + ": " + rep.error_message);
+        if (!db_.remove_catalog_cache(src.id)) {
+            Logger::instance().warn("Catalog", "Could not remove corrupt cache for " + src.id);
+        }
+        // Treat the source as stale so auto-sync refreshes it instead of trusting
+        // a persisted last_updated timestamp for a cache we just rejected.
+        src.status = SyncStatus::NeverSynced;
+        src.item_count = 0;
+        src.last_updated = 0;
+        src.last_error = "Corrupt local cache discarded; refresh required";
     }
 }
 
