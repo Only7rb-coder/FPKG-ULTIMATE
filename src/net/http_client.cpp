@@ -54,12 +54,14 @@ std::string extract_http_header_value(const std::string& raw_hdrs, const char* t
     return {};
 }
 
-std::string resolve_redirect_url(const std::string& current_url, const std::string& location) {
+std::string resolve_redirect_url(const std::string& current_url,
+                                 const std::string& location,
+                                 const UrlValidationOptions& opts) {
     if (location.rfind("http://", 0) == 0 || location.rfind("https://", 0) == 0) {
         return location;
     }
     ParsedUrl base;
-    if (!UrlValidator::validate(current_url, &base)) return {};
+    if (!UrlValidator::validate(current_url, &base, nullptr, opts)) return {};
     std::string origin = base.scheme + "://" + base.host;
     bool default_port = (base.scheme == "https" && base.port == 443) || (base.scheme == "http" && base.port == 80);
     if (!default_port) origin += ":" + std::to_string(base.port);
@@ -351,7 +353,7 @@ HttpResponse HttpClient::get_stream_impl(const std::string& url,
             sceHttpDeleteConnection(conn);
             sceHttpDeleteTemplate(tpl);
 
-            std::string next_url = resolve_redirect_url(active_url, loc);
+            std::string next_url = resolve_redirect_url(active_url, loc, ctx.url_opts);
             if (next_url.empty() || !UrlValidator::validate(next_url, nullptr, &resp.error, uopts)) {
                 resp.error = "Blocked unsafe HTTP redirect target";
                 return resp;
@@ -704,7 +706,7 @@ HttpResponse HttpClient::get_stream_impl(const std::string& url,
                 resp.error = "HTTP redirect missing Location header";
                 break;
             }
-            std::string next_url = resolve_redirect_url(active_url, loc);
+            std::string next_url = resolve_redirect_url(active_url, loc, ctx.url_opts);
             if (next_url.empty() || !UrlValidator::validate(next_url, nullptr, &resp.error, ctx.url_opts)) {
                 resp.error = "Blocked unsafe HTTP redirect target";
                 break;

@@ -108,9 +108,7 @@ void DownloadManager::start(bool allow_localhost_urls) {
                     recovered = true;
                 }
             }
-            if (valid.size() != tasks_.size()) {
-                tasks_.swap(valid);
-            }
+            tasks_.swap(valid);
         }
         for (auto& t : tasks_) {
             // Any task left in Downloading/Verifying from a prior reboot/crash transitions to Paused
