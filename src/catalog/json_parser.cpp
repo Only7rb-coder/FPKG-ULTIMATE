@@ -167,7 +167,15 @@ bool build_entry(yyjson_val* obj,
                                  ? key_url
                                  : get_str_field(obj, {"source_url", "url", "pkg_url", "download_url"}, 2048);
 
-    if (!UrlValidator::validate(source_url, nullptr, nullptr, opts.url_opts)) {
+    // Some upstream catalogs include plain HTTP or non-URL placeholder keys.
+    // Require HTTPS for remote packages so PS4 users only see hosts that can
+    // actually serve packages with working TLS.
+    ParsedUrl parsed_url;
+    if (!UrlValidator::validate(source_url, &parsed_url, nullptr, opts.url_opts)) {
+        was_invalid_url = true;
+        return false;
+    }
+    if (parsed_url.scheme != "https" && !opts.url_opts.allow_localhost) {
         was_invalid_url = true;
         return false;
     }

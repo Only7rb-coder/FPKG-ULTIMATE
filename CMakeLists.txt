@@ -170,6 +170,9 @@ if(PKGI_BUILD_TESTS)
         OpenSSL::SSL
         OpenSSL::Crypto
     )
+    if(WIN32)
+        target_link_libraries(pkgi_tests PRIVATE ws2_32)
+    endif()
     
     # Add tests to CTest
     include(CTest)

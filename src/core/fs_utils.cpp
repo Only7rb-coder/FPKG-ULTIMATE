@@ -1,4 +1,5 @@
 #include "pkgi/core/fs_utils.hpp"
+#include "pkgi/core/logger.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -15,9 +16,13 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <sys/statvfs.h>
 #include <unistd.h>
 #define PKGI_LSTAT ::lstat
+#if defined(__PS4__)
+#include <sys/statfs.h>
+#else
+#include <sys/statvfs.h>
+#endif
 #endif
 
 #if !defined(PKGI_LSTAT)
@@ -274,10 +279,44 @@ StorageInfo query_storage_info(const std::string& data_root,
                                const std::string& cache_dir,
                                const std::string& download_dir) {
     StorageInfo info;
-    struct statvfs vfs{};
     // The download directory is the filesystem that must hold the largest files.
     const std::string target = nearest_existing_path(
         !download_dir.empty() ? download_dir : (!data_root.empty() ? data_root : "."));
+#if defined(__PS4__)
+    // OpenOrbis/musl statvfs() can return 0 without filling the buffer, which
+    // produces garbage free/available values. fstatfs() on an open descriptor
+    // returns real PS4 disk geometry; reject empty or nonsensical results.
+    struct statfs st{};
+    const int fd = ::open(target.c_str(), O_RDONLY);
+    if (fd >= 0) {
+        const int rv = ::fstatfs(fd, &st);
+        const int saved_errno = errno;
+        ::close(fd);
+        const uint64_t frag = st.f_bsize ? static_cast<uint64_t>(st.f_bsize) : 0;
+        if (rv == 0 && frag > 0 && st.f_blocks > 0) {
+            const uint64_t total = static_cast<uint64_t>(st.f_blocks) * frag;
+            const uint64_t free_b = static_cast<uint64_t>(st.f_bfree) * frag;
+            const uint64_t avail = static_cast<uint64_t>(st.f_bavail) * frag;
+            const uint64_t sane_max = 128ULL * 1024ULL * 1024ULL * 1024ULL * 1024ULL; // 128 PiB
+            if (total <= sane_max && free_b <= total && avail <= total) {
+                info.total_bytes = total;
+                info.free_bytes = free_b;
+                info.available_bytes = avail;
+                info.valid = true;
+                if (info.available_bytes == 0 && info.free_bytes > 0) {
+                    info.available_bytes = info.free_bytes;
+                }
+            } else {
+                Logger::instance().warn("Storage", "fstatfs returned implausible geometry for " + target);
+            }
+        } else {
+            Logger::instance().warn("Storage", "fstatfs failed (rv=" + std::to_string(rv) +
+                                                   ", errno=" + std::to_string(saved_errno) +
+                                                   ") for " + target);
+        }
+    }
+#else
+    struct statvfs vfs{};
     if (::statvfs(target.c_str(), &vfs) == 0) {
         const uint64_t frag = vfs.f_frsize ? static_cast<uint64_t>(vfs.f_frsize)
                                            : static_cast<uint64_t>(vfs.f_bsize);
@@ -285,13 +324,11 @@ StorageInfo query_storage_info(const std::string& data_root,
         info.total_bytes = static_cast<uint64_t>(vfs.f_blocks) * frag;
         info.free_bytes = static_cast<uint64_t>(vfs.f_bfree) * frag;
         info.available_bytes = static_cast<uint64_t>(vfs.f_bavail) * frag;
-        // GoldHEN/OpenOrbis statvfs implementations may leave f_bavail at 0
-        // while reporting free blocks in f_bfree. Prefer that usable estimate
-        // rather than presenting a false full-disk reading.
         if (info.available_bytes == 0 && info.free_bytes > 0) {
             info.available_bytes = info.free_bytes;
         }
     }
+#endif
     if (!cache_dir.empty()) {
         info.cache_bytes = directory_size_bytes(cache_dir);
     }

@@ -144,9 +144,8 @@ std::string DownloadManager::enqueue(const CatalogEntry& entry, std::string& out
     StorageInfo st = fs::query_storage_info(cfg.download_dir, "", cfg.download_dir);
     const uint64_t reserve_bytes = saturating_mul_mb(cfg.min_free_space_mb);
     const uint64_t need_bytes = saturating_add(entry.file_size, reserve_bytes);
-    // If statvfs returned no usable free-space value (seen on some PS4
-    // filesystem/firmware combinations), do not reject every download as full.
-    // The actual download write path reports a concrete ENOSPC/error if needed.
+    // If storage geometry was unavailable (some PS4 firmware/USB mounts), do
+    // not reject every download as full; write errors are reported by the worker.
     if (st.valid && st.available_bytes > 0 && entry.file_size > 0) {
         if (st.available_bytes < need_bytes) {
             out_error = "Insufficient storage space: need " +

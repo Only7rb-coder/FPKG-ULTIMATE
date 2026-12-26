@@ -153,7 +153,7 @@ bool HttpClient::init() {
     }
 
     // Generous pools so concurrent downloads + cover artwork + catalog sync never hit ENOMEM on PS4
-    ret = sceNetPoolCreate("pkgiNetPool", 256 * 1024, 0);
+    ret = sceNetPoolCreate("pkgiNetPool", 2 * 1024 * 1024, 0);
     if (ret < 0) {
         Logger::instance().error("HTTP", fmt_hex_err("sceNetPoolCreate failed", ret));
         sceNetCtlTerm();
@@ -162,7 +162,7 @@ bool HttpClient::init() {
     }
     net_mem_id_ = ret;
 
-    ret = sceSslInit(SSL_POOLSIZE * 3);
+    ret = sceSslInit(SSL_POOLSIZE * 8);
     if (ret < 0) {
         Logger::instance().error("HTTP", fmt_hex_err("sceSslInit failed", ret));
         shutdown();
@@ -170,7 +170,7 @@ bool HttpClient::init() {
     }
     ssl_ctx_id_ = ret;
 
-    ret = sceHttpInit(net_mem_id_, ssl_ctx_id_, LIBHTTP_POOLSIZE * 8);
+    ret = sceHttpInit(net_mem_id_, ssl_ctx_id_, LIBHTTP_POOLSIZE * 16);
     if (ret < 0) {
         Logger::instance().error("HTTP", fmt_hex_err("sceHttpInit failed", ret));
         shutdown();
@@ -255,6 +255,16 @@ HttpResponse HttpClient::get_stream(const std::string& url,
             // Disable strict PS4 CA verification flags when PS4 Compat mode is active
             sceHttpsDisableOption(tpl, 0x01U);
         }
+        // GitHub release redirects can carry ~5 KiB of response headers; the
+        // default PS4 limit is smaller and fails sceHttpSendRequest with
+        // 0x80431073 before the status code can even be read.
+        using SetHeaderMaxSizeFn = int32_t (*)(int32_t, uint64_t);
+        auto set_header_max = reinterpret_cast<SetHeaderMaxSizeFn>(&sceHttpSetResponseHeaderMaxSize);
+        const int32_t hdr_ret = set_header_max(tpl, 64ULL * 1024ULL);
+        if (hdr_ret < 0) {
+            Logger::instance().warn("HTTP", fmt_hex_err("sceHttpSetResponseHeaderMaxSize failed", hdr_ret));
+        }
+
         uint32_t timeout_us = static_cast<uint32_t>(cfg.connect_timeout_sec > 0 ? cfg.connect_timeout_sec : 15) * 1000000U;
         uint32_t recv_us = static_cast<uint32_t>(cfg.transfer_timeout_sec > 0 ? cfg.transfer_timeout_sec : 30) * 1000000U;
         sceHttpSetConnectTimeOut(tpl, timeout_us);
@@ -294,7 +304,13 @@ HttpResponse HttpClient::get_stream(const std::string& url,
 
         int32_t ret = sceHttpSendRequest(req, nullptr, 0);
         if (ret < 0) {
-            resp.error = fmt_hex_err("Network error sending HTTP request", ret);
+            int32_t last_errno = 0;
+            if (sceHttpGetLastErrno(req, &last_errno) == 0 && last_errno != 0) {
+                resp.error = fmt_hex_err("Network error sending HTTP request", ret) +
+                             " (errno " + std::to_string(last_errno) + ")";
+            } else {
+                resp.error = fmt_hex_err("Network error sending HTTP request", ret);
+            }
             sceHttpDeleteRequest(req);
             sceHttpDeleteConnection(conn);
             sceHttpDeleteTemplate(tpl);
