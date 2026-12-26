@@ -97,7 +97,8 @@ bool UiRenderer::init(const std::string& asset_root, bool headless) {
 #endif
 
 #if defined(__PS4__)
-    // Verified OpenOrbis PS4 SDL2 pattern: 1920x1080 window surface + software renderer
+    // Use a window-associated software renderer so SDL_RenderPresent flushes
+    // its command queue and invokes the PS4 VideoOut framebuffer flip.
     window_ = SDL_CreateWindow("PKGi+ Ultimate",
                                SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
                                kLogicalWidth, kLogicalHeight, 0);
@@ -105,9 +106,8 @@ bool UiRenderer::init(const std::string& asset_root, bool headless) {
         Logger::instance().error("UI", std::string("SDL_CreateWindow failed: ") + SDL_GetError());
         return false;
     }
-    window_surface_ = SDL_GetWindowSurface(window_);
-    renderer_ = SDL_CreateSoftwareRenderer(window_surface_);
-    using_software_surface_ = true;
+    renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_SOFTWARE);
+    using_software_surface_ = false;
 #else
     if (headless) {
         window_surface_ = SDL_CreateRGBSurfaceWithFormat(
