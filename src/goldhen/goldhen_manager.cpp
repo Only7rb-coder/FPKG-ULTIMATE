@@ -45,17 +45,6 @@ std::string to_lower_str(const std::string& s) {
     return out;
 }
 
-bool is_safe_plugin_filename(const std::string& name) {
-    if (name.empty() || name.size() > 128) return false;
-    if (name == "." || name == "..") return false;
-    for (unsigned char c : name) {
-        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '+';
-        if (!ok) return false;
-    }
-    return true;
-}
-
 bool ends_with_ci(const std::string& s, const char* suffix) {
     const std::size_t slen = std::strlen(suffix);
     if (s.size() < slen) return false;
@@ -110,6 +99,18 @@ std::string format_hash_filename(uint64_t hash) {
 }
 
 } // namespace
+
+bool GoldHenManager::is_safe_plugin_filename(const std::string& name) {
+    if (name.empty() || name.size() > 128) return false;
+    if (name == "." || name == "..") return false;
+    for (unsigned char c : name) {
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '+' || c == ' ' ||
+                        (c >= 0xC0 && c <= 0xD7) || (c >= 0xD8 && c <= 0xF6) || (c >= 0xF8 && c <= 0xFF);
+        if (!ok) return false;
+    }
+    return true;
+}
 
 GoldHenManager::GoldHenManager(const std::string& goldhen_root, SettingsManager& settings, HttpClient& http)
     : root_(goldhen_root),

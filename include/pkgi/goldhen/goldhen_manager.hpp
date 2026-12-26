@@ -125,6 +125,10 @@ public:
     bool is_busy() const { return task_running_.load(); }
     const std::string& goldhen_root() const { return root_; }
 
+    /// Validates a plugin filename against path traversal and unsafe characters.
+    /// Allows alphanumeric, . _ - + space, and ISO-8859-1 Latin-1 characters.
+    static bool is_safe_plugin_filename(const std::string& name);
+
 private:
     void build_builtin_plugin_catalog();
     void load_plugins_ini_locked();
