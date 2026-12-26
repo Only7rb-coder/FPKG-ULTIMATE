@@ -179,6 +179,20 @@ bool build_entry(yyjson_val* obj,
         was_invalid_url = true;
         return false;
     }
+    // The upstream FPKGi Hub catalogs still list hundreds of files from the
+    // archive.org "ps4-fpkg-collection-english-*" items, which archive.org has
+    // darkened (metadata reports is_dark=true; /details/ and /download/ return
+    // 404/403). Skip those dead links so the app only lists packages that can
+    // actually be downloaded. Working mirrors can be added via Custom JSON.
+    {
+        const std::string host = to_lower_ascii(parsed_url.host);
+        const bool is_archive = host == "archive.org" || host == "www.archive.org";
+        if (is_archive &&
+            parsed_url.path.find("/download/ps4-fpkg-collection-english-") == 0) {
+            was_invalid_url = true;
+            return false;
+        }
+    }
 
     out.source_url = source_url;
     out.source_id = opts.source_id;

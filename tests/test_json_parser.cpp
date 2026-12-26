@@ -67,6 +67,32 @@ PKGI_TEST(json_parser_fpkgi_schema_and_duplicates) {
     PKGI_EXPECT(found_minimal);
 }
 
+PKGI_TEST(json_parser_skips_dark_archive_collection_links) {
+    const std::string json = R"JSON({
+      "DATA": {
+        "https://archive.org/download/ps4-fpkg-collection-english-a/Bad%20Link.pkg": {
+          "title_id": "BAD000001",
+          "name": "Dark Archive Item"
+        },
+        "https://akirabox.to/rk9zK0aeqG0l/file": {
+          "title_id": "GOOD00001",
+          "name": "Working Mirror"
+        }
+      }
+    })JSON";
+
+    CatalogParseOptions opts;
+    opts.default_category = CategoryId::Games;
+    opts.source_id = "games";
+
+    ParseReport rep = JsonCatalogParser::parse(json, opts);
+    PKGI_EXPECT(rep.ok);
+    PKGI_EXPECT_EQ(rep.total_raw_items, static_cast<std::size_t>(2));
+    PKGI_EXPECT_EQ(rep.accepted_items, static_cast<std::size_t>(1));
+    PKGI_EXPECT_EQ(rep.invalid_url_skipped, static_cast<std::size_t>(1));
+    PKGI_EXPECT_EQ(rep.entries[0].content_id, std::string("GOOD00001"));
+}
+
 PKGI_TEST(json_parser_extended_16_metadata_fields) {
     const std::string json = R"({
       "items": [
