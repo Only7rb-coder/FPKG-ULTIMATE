@@ -144,27 +144,32 @@ bool read_file_bytes(const std::string& path, std::string& out_data, uint64_t ma
     out_data.clear();
     struct stat st{};
     if (!stat_no_follow(path, st) || !S_ISREG(st.st_mode)) return false;
-    if (st.st_size < 0 || static_cast<uint64_t>(st.st_size) > max_bytes) return false;
 
     FILE* fp = std::fopen(path.c_str(), "rb");
     if (!fp) return false;
-    out_data.resize(static_cast<std::size_t>(st.st_size));
-    std::size_t total = 0;
-    while (total < out_data.size()) {
-        std::size_t n = std::fread(&out_data[total], 1, out_data.size() - total, fp);
-        if (n == 0) {
-            if (std::ferror(fp)) {
-                std::fclose(fp);
-                out_data.clear();
-                return false;
+
+    // Do not use st_size as the read length. Some console filesystems report a
+    // stale/short size immediately after rename, which can silently truncate
+    // JSON caches and make a successful write look corrupt on the next launch.
+    char buffer[16 * 1024];
+    bool ok = true;
+    while (true) {
+        const std::size_t n = std::fread(buffer, 1, sizeof(buffer), fp);
+        if (n > 0) {
+            if (static_cast<uint64_t>(n) > max_bytes - static_cast<uint64_t>(out_data.size())) {
+                ok = false;
+                break;
             }
+            out_data.append(buffer, n);
+        }
+        if (n < sizeof(buffer)) {
+            if (std::ferror(fp)) ok = false;
             break;
         }
-        total += n;
     }
-    std::fclose(fp);
-    out_data.resize(total);
-    return true;
+    if (std::fclose(fp) != 0) ok = false;
+    if (!ok) out_data.clear();
+    return ok;
 }
 
 bool atomic_write_file(const std::string& path, const void* data, std::size_t len, std::string& out_error) {
@@ -280,6 +285,12 @@ StorageInfo query_storage_info(const std::string& data_root,
         info.total_bytes = static_cast<uint64_t>(vfs.f_blocks) * frag;
         info.free_bytes = static_cast<uint64_t>(vfs.f_bfree) * frag;
         info.available_bytes = static_cast<uint64_t>(vfs.f_bavail) * frag;
+        // GoldHEN/OpenOrbis statvfs implementations may leave f_bavail at 0
+        // while reporting free blocks in f_bfree. Prefer that usable estimate
+        // rather than presenting a false full-disk reading.
+        if (info.available_bytes == 0 && info.free_bytes > 0) {
+            info.available_bytes = info.free_bytes;
+        }
     }
     if (!cache_dir.empty()) {
         info.cache_bytes = directory_size_bytes(cache_dir);

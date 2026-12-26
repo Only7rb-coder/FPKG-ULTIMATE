@@ -29,8 +29,8 @@ enum Ps4PadButton : uint8_t {
     PS4_BTN_R2       = 19
 };
 
-constexpr uint32_t kInitialRepeatDelayMs = 340;
-constexpr uint32_t kRepeatIntervalMs     = 110;
+constexpr uint32_t kInitialRepeatDelayMs = 420;
+constexpr uint32_t kRepeatIntervalMs     = 150;
 
 } // namespace
 
@@ -41,6 +41,7 @@ InputManager::~InputManager() {
 }
 
 bool InputManager::init() {
+    reset_held_state();
     if (SDL_NumJoysticks() > 0) {
 #if !defined(__PS4__)
         if (SDL_IsGameController(0)) {
@@ -74,6 +75,19 @@ void InputManager::shutdown() {
         SDL_JoystickClose(joystick_);
         joystick_ = nullptr;
     }
+    reset_held_state();
+}
+
+void InputManager::reset_held_state() {
+    dpad_held_.fill(false);
+    stick_held_.fill(false);
+    key_held_.fill(false);
+    was_held_.fill(false);
+    repeat_next_tick_.fill(0);
+    raw_stick_x_ = 0.0f;
+    raw_stick_y_ = 0.0f;
+    l2_held_ = false;
+    r2_held_ = false;
 }
 
 bool InputManager::has_controller() const {
@@ -186,7 +200,7 @@ void InputManager::handle_direction_repeat(uint32_t now_ticks, std::vector<NavAc
             if (!was_held_[i]) {
                 out.push_back(kDirActions[i]);
                 repeat_next_tick_[i] = now_ticks + kInitialRepeatDelayMs;
-            } else if (now_ticks >= repeat_next_tick_[i]) {
+            } else if (static_cast<int32_t>(now_ticks - repeat_next_tick_[i]) >= 0) {
                 out.push_back(kDirActions[i]);
                 repeat_next_tick_[i] = now_ticks + kRepeatIntervalMs;
             }
@@ -270,6 +284,16 @@ std::vector<NavAction> InputManager::poll(uint32_t now_ticks) {
                 else if (a == NavAction::Right) dpad_held_[DIR_RIGHT] = false;
                 break;
             }
+            case SDL_JOYHATMOTION: {
+                if (!game_controller_ && ev.jhat.hat == 0) {
+                    dpad_held_[DIR_UP] = (ev.jhat.value & SDL_HAT_UP) != 0;
+                    dpad_held_[DIR_DOWN] = (ev.jhat.value & SDL_HAT_DOWN) != 0;
+                    dpad_held_[DIR_LEFT] = (ev.jhat.value & SDL_HAT_LEFT) != 0;
+                    dpad_held_[DIR_RIGHT] = (ev.jhat.value & SDL_HAT_RIGHT) != 0;
+                }
+                break;
+            }
+
             case SDL_JOYAXISMOTION: {
                 if (game_controller_) break;
                 if (ev.jaxis.axis == 0) {
@@ -303,12 +327,48 @@ std::vector<NavAction> InputManager::poll(uint32_t now_ticks) {
         }
     }
 
+    // Refresh held state from SDL's current device state as well as button
+    // events. Some controller/USB stacks can drop a button-up event; trusting
+    // only the event would leave navigation repeating forever.
+    if (game_controller_) {
+        SDL_GameControllerUpdate();
+        dpad_held_[DIR_UP] = SDL_GameControllerGetButton(game_controller_, SDL_CONTROLLER_BUTTON_DPAD_UP) != 0;
+        dpad_held_[DIR_DOWN] = SDL_GameControllerGetButton(game_controller_, SDL_CONTROLLER_BUTTON_DPAD_DOWN) != 0;
+        dpad_held_[DIR_LEFT] = SDL_GameControllerGetButton(game_controller_, SDL_CONTROLLER_BUTTON_DPAD_LEFT) != 0;
+        dpad_held_[DIR_RIGHT] = SDL_GameControllerGetButton(game_controller_, SDL_CONTROLLER_BUTTON_DPAD_RIGHT) != 0;
+        raw_stick_x_ = static_cast<float>(SDL_GameControllerGetAxis(game_controller_, SDL_CONTROLLER_AXIS_LEFTX)) / 32767.0f;
+        raw_stick_y_ = static_cast<float>(SDL_GameControllerGetAxis(game_controller_, SDL_CONTROLLER_AXIS_LEFTY)) / 32767.0f;
+    } else if (joystick_) {
+        SDL_JoystickUpdate();
+        if (SDL_JoystickNumHats(joystick_) > 0) {
+            const Uint8 hat = SDL_JoystickGetHat(joystick_, 0);
+            dpad_held_[DIR_UP] = (hat & SDL_HAT_UP) != 0;
+            dpad_held_[DIR_DOWN] = (hat & SDL_HAT_DOWN) != 0;
+            dpad_held_[DIR_LEFT] = (hat & SDL_HAT_LEFT) != 0;
+            dpad_held_[DIR_RIGHT] = (hat & SDL_HAT_RIGHT) != 0;
+        }
+        // Some PS4 SDL joystick mappings expose the D-pad as buttons even
+        // when a hat is also present; combine both representations.
+        if (SDL_JoystickNumButtons(joystick_) > PS4_BTN_RIGHT) {
+            dpad_held_[DIR_UP] = dpad_held_[DIR_UP] || SDL_JoystickGetButton(joystick_, PS4_BTN_UP) != 0;
+            dpad_held_[DIR_DOWN] = dpad_held_[DIR_DOWN] || SDL_JoystickGetButton(joystick_, PS4_BTN_DOWN) != 0;
+            dpad_held_[DIR_LEFT] = dpad_held_[DIR_LEFT] || SDL_JoystickGetButton(joystick_, PS4_BTN_LEFT) != 0;
+            dpad_held_[DIR_RIGHT] = dpad_held_[DIR_RIGHT] || SDL_JoystickGetButton(joystick_, PS4_BTN_RIGHT) != 0;
+        }
+        if (SDL_JoystickNumAxes(joystick_) > 1) {
+            raw_stick_x_ = static_cast<float>(SDL_JoystickGetAxis(joystick_, 0)) / 32767.0f;
+            raw_stick_y_ = static_cast<float>(SDL_JoystickGetAxis(joystick_, 1)) / 32767.0f;
+        }
+    }
+
     float sx = 0.0f, sy = 0.0f;
     apply_circular_deadzone(raw_stick_x_, raw_stick_y_, 0.30f, 0.05f, sx, sy);
-    stick_held_[DIR_LEFT]  = (sx < -0.45f);
-    stick_held_[DIR_RIGHT] = (sx >  0.45f);
-    stick_held_[DIR_UP]    = (sy < -0.45f);
-    stick_held_[DIR_DOWN]  = (sy >  0.45f);
+    constexpr float kStickPressThreshold = 0.48f;
+    constexpr float kStickReleaseThreshold = 0.28f;
+    stick_held_[DIR_LEFT] = stick_held_[DIR_LEFT] ? sx < -kStickReleaseThreshold : sx < -kStickPressThreshold;
+    stick_held_[DIR_RIGHT] = stick_held_[DIR_RIGHT] ? sx > kStickReleaseThreshold : sx > kStickPressThreshold;
+    stick_held_[DIR_UP] = stick_held_[DIR_UP] ? sy < -kStickReleaseThreshold : sy < -kStickPressThreshold;
+    stick_held_[DIR_DOWN] = stick_held_[DIR_DOWN] ? sy > kStickReleaseThreshold : sy > kStickPressThreshold;
 
     handle_direction_repeat(now_ticks, actions);
     return actions;

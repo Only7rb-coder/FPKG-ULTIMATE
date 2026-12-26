@@ -54,6 +54,7 @@ private:
     };
 
     void handle_direction_repeat(uint32_t now_ticks, std::vector<NavAction>& out);
+    void reset_held_state();
     NavAction map_ps4_joystick_button(uint8_t button) const;
     NavAction map_gamecontroller_button(uint8_t button) const;
     NavAction map_keyboard_key(SDL_Keycode sym) const;

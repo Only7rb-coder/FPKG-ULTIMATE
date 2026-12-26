@@ -15,6 +15,22 @@
 
 using namespace pkgi;
 
+PKGI_TEST(fs_read_file_bytes_reads_full_file_and_enforces_limit) {
+    const std::string root = pkgi_test_platform::unique_temp_dir("pkgi_test_fs_read");
+    const std::string path = fs::join_path(root, "nested/payload.bin");
+    const std::string payload(40 * 1024 + 37, 'x');
+    std::string error;
+    PKGI_EXPECT(fs::atomic_write_string(path, payload, error));
+
+    std::string loaded;
+    PKGI_EXPECT(fs::read_file_bytes(path, loaded, payload.size()));
+    PKGI_EXPECT_EQ(loaded, payload);
+    PKGI_EXPECT(!fs::read_file_bytes(path, loaded, payload.size() - 1));
+    PKGI_EXPECT(loaded.empty());
+
+    pkgi_test_platform::remove_temp_dir(root);
+}
+
 namespace {
 
 class TinyCatalogServer {
@@ -207,6 +223,18 @@ PKGI_TEST(catalog_sync_crash_resistant_cache_and_offline_mode) {
         std::string summary;
         std::size_t imported = mgr.import_sources_from_json_file(import_file, summary);
         PKGI_EXPECT_EQ(imported, static_cast<std::size_t>(1));
+
+        // Also accept the classic CONTENT_URLS object format used by PKGi
+        // source lists, importing each category URL as its own custom feed.
+        const std::string content_urls_json = R"({
+          "CONTENT_URLS": {
+            "GAMES": "https://example.org/community_games.json",
+            "HOMEBREW": "https://example.org/community_homebrew.json"
+          }
+        })";
+        PKGI_EXPECT(fs::atomic_write_string(import_file, content_urls_json, werr));
+        imported = mgr.import_sources_from_json_file(import_file, summary);
+        PKGI_EXPECT_EQ(imported, static_cast<std::size_t>(2));
     }
 
     pkgi_test_platform::remove_temp_dir(tmp_root);

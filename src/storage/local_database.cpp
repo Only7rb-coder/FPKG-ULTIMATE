@@ -44,10 +44,11 @@ bool LocalDatabase::save_catalog_cache(const std::string& source_id,
     // Verify the committed bytes so interrupted or faulty storage writes do not
     // leave a truncated cache that breaks the next offline startup.
     std::string persisted_json;
-    if (!fs::read_file_bytes(path, persisted_json, validated_json.size()) ||
-        persisted_json != validated_json) {
-        out_error = "Catalog cache read-back verification failed";
-        fs::remove_file(path);
+    const bool read_ok = fs::read_file_bytes(path, persisted_json, validated_json.size());
+    if (!read_ok || persisted_json != validated_json) {
+        out_error = "Catalog cache read-back verification failed (expected " +
+                    std::to_string(validated_json.size()) + " bytes, read " +
+                    std::to_string(persisted_json.size()) + ")";
         return false;
     }
     return true;

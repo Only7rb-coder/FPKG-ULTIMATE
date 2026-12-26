@@ -141,10 +141,12 @@ bool SettingsManager::save() const {
     bool ok = fs::atomic_write_file(config_path_, json, len, err);
     if (ok) {
         std::string persisted;
-        if (!fs::read_file_bytes(config_path_, persisted, len) || persisted.size() != len ||
+        const bool read_ok = fs::read_file_bytes(config_path_, persisted, len);
+        if (!read_ok || persisted.size() != len ||
             std::memcmp(persisted.data(), json, len) != 0) {
-            err = "Settings file read-back verification failed";
-            fs::remove_file(config_path_);
+            err = "Settings file read-back verification failed (expected " +
+                  std::to_string(len) + " bytes, read " +
+                  std::to_string(persisted.size()) + ")";
             ok = false;
         }
     }

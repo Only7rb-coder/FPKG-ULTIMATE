@@ -541,15 +541,18 @@ std::size_t CatalogManager::import_sources_from_json_file(const std::string& fil
 
     yyjson_val* root = yyjson_doc_get_root(doc);
     yyjson_val* arr = nullptr;
+    yyjson_val* content_urls = nullptr;
     if (yyjson_is_arr(root)) {
         arr = root;
     } else if (yyjson_is_obj(root)) {
         arr = yyjson_obj_get(root, "sources");
         if (!arr || !yyjson_is_arr(arr)) arr = yyjson_obj_get(root, "catalogs");
+        if (!arr || !yyjson_is_arr(arr)) content_urls = yyjson_obj_get(root, "CONTENT_URLS");
     }
-    if (!arr || !yyjson_is_arr(arr)) {
+    if ((!arr || !yyjson_is_arr(arr)) &&
+        (!content_urls || !yyjson_is_obj(content_urls))) {
         yyjson_doc_free(doc);
-        out_summary = "Expected JSON array or {\"sources\": [...]}";
+        out_summary = "Expected JSON array, {\"sources\": [...]}, or {\"CONTENT_URLS\": {\"category\": \"https://...\"}}";
         return 0;
     }
 
@@ -560,25 +563,38 @@ std::size_t CatalogManager::import_sources_from_json_file(const std::string& fil
 
     std::size_t added = 0;
     std::size_t skipped = 0;
-    std::size_t idx = 0, max = 0;
-    yyjson_val* item = nullptr;
-    yyjson_arr_foreach(arr, idx, max, item) {
-        if (!yyjson_is_obj(item)) {
-            ++skipped;
-            continue;
-        }
-        std::string name = get_str(item, "name");
-        if (name.empty()) name = get_str(item, "display_name");
-        std::string url = get_str(item, "url");
-        std::string cat_str = get_str(item, "category", "HOMEBREW");
-        CategoryId cat = category_from_key(cat_str);
+    auto import_source = [&](const std::string& name, const std::string& category_key,
+                             const std::string& url) {
+        CategoryId cat = category_from_key(category_key);
         if (!is_catalog_category(cat)) cat = CategoryId::Homebrew;
-
         std::string err;
-        if (add_custom_source(name, cat, url, err)) {
-            ++added;
-        } else {
-            ++skipped;
+        if (add_custom_source(name, cat, url, err)) ++added;
+        else ++skipped;
+    };
+
+    if (arr && yyjson_is_arr(arr)) {
+        std::size_t idx = 0, max = 0;
+        yyjson_val* item = nullptr;
+        yyjson_arr_foreach(arr, idx, max, item) {
+            if (!yyjson_is_obj(item)) {
+                ++skipped;
+                continue;
+            }
+            std::string name = get_str(item, "name");
+            if (name.empty()) name = get_str(item, "display_name");
+            import_source(name, get_str(item, "category", "HOMEBREW"), get_str(item, "url"));
+        }
+    } else {
+        yyjson_obj_iter iter = yyjson_obj_iter_with(content_urls);
+        while (yyjson_obj_iter_has_next(&iter)) {
+            yyjson_val* key = yyjson_obj_iter_next(&iter);
+            yyjson_val* value = yyjson_obj_iter_get_val(key);
+            if (!yyjson_is_str(key) || !yyjson_is_str(value)) {
+                ++skipped;
+                continue;
+            }
+            const std::string category_key = yyjson_get_str(key);
+            import_source("Imported " + category_key, category_key, yyjson_get_str(value));
         }
     }
     yyjson_doc_free(doc);
