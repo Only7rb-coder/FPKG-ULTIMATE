@@ -159,6 +159,7 @@ if(PKGI_BUILD_TESTS)
         tests/test_download_manager.cpp
         tests/test_controller_and_ui.cpp
         tests/test_goldhen.cpp
+        tests/test_goldhen_plugin_filename.cpp
     )
     
     target_link_libraries(pkgi_tests PRIVATE
