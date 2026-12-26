@@ -6,8 +6,26 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 
 namespace pkgi {
+
+namespace {
+
+bool verify_written_file(const std::string& path, const char* json, std::size_t len,
+                         std::string& out_error) {
+    std::string persisted;
+    if (!fs::read_file_bytes(path, persisted, len) || persisted.size() != len ||
+        std::memcmp(persisted.data(), json, len) != 0) {
+        out_error = "Read-back verification failed for " + path + " (expected " +
+                    std::to_string(len) + " bytes, read " +
+                    std::to_string(persisted.size()) + ")";
+        return false;
+    }
+    return true;
+}
+
+} // namespace
 
 LocalDatabase::LocalDatabase(const std::string& data_root)
     : data_root_(data_root),
@@ -36,6 +54,7 @@ std::string LocalDatabase::catalog_cache_path(const std::string& source_id) cons
 bool LocalDatabase::save_catalog_cache(const std::string& source_id,
                                        const std::string& validated_json,
                                        std::string& out_error) {
+    std::lock_guard<std::mutex> lock(mu_);
     const std::string path = catalog_cache_path(source_id);
     if (!fs::atomic_write_string(path, validated_json, out_error)) {
         return false;
@@ -43,12 +62,8 @@ bool LocalDatabase::save_catalog_cache(const std::string& source_id,
 
     // Verify the committed bytes so interrupted or faulty storage writes do not
     // leave a truncated cache that breaks the next offline startup.
-    std::string persisted_json;
-    const bool read_ok = fs::read_file_bytes(path, persisted_json, validated_json.size());
-    if (!read_ok || persisted_json != validated_json) {
-        out_error = "Catalog cache read-back verification failed (expected " +
-                    std::to_string(validated_json.size()) + " bytes, read " +
-                    std::to_string(persisted_json.size()) + ")";
+    if (!verify_written_file(path, validated_json.data(), validated_json.size(), out_error)) {
+        out_error = "Catalog cache " + out_error;
         return false;
     }
     return true;
@@ -57,18 +72,22 @@ bool LocalDatabase::save_catalog_cache(const std::string& source_id,
 bool LocalDatabase::load_catalog_cache(const std::string& source_id,
                                        std::string& out_json,
                                        uint64_t max_bytes) const {
+    std::lock_guard<std::mutex> lock(mu_);
     return fs::read_file_bytes(catalog_cache_path(source_id), out_json, max_bytes);
 }
 
 bool LocalDatabase::has_catalog_cache(const std::string& source_id) const {
+    std::lock_guard<std::mutex> lock(mu_);
     return fs::is_regular_file(catalog_cache_path(source_id));
 }
 
 bool LocalDatabase::remove_catalog_cache(const std::string& source_id) {
+    std::lock_guard<std::mutex> lock(mu_);
     return fs::remove_file(catalog_cache_path(source_id));
 }
 
 bool LocalDatabase::save_sources(const std::vector<CatalogSource>& sources) {
+    std::lock_guard<std::mutex> lock(mu_);
     yyjson_mut_doc* doc = yyjson_mut_doc_new(nullptr);
     yyjson_mut_val* root = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, root);
@@ -99,13 +118,16 @@ bool LocalDatabase::save_sources(const std::vector<CatalogSource>& sources) {
     if (!json) return false;
 
     std::string err;
-    bool ok = fs::atomic_write_file(fs::join_path(db_dir_, "catalog_sources.json"), json, len, err);
+    const std::string path = fs::join_path(db_dir_, "catalog_sources.json");
+    bool ok = fs::atomic_write_file(path, json, len, err);
+    if (ok) ok = verify_written_file(path, json, len, err);
     std::free(json);
     if (!ok) Logger::instance().error("DB", "Failed saving catalog_sources.json: " + err);
     return ok;
 }
 
 bool LocalDatabase::load_sources(std::vector<CatalogSource>& out_sources) const {
+    std::lock_guard<std::mutex> lock(mu_);
     out_sources.clear();
     std::string raw;
     if (!fs::read_file_bytes(fs::join_path(db_dir_, "catalog_sources.json"), raw, 4 * 1024 * 1024)) {
@@ -115,6 +137,10 @@ bool LocalDatabase::load_sources(std::vector<CatalogSource>& out_sources) const 
     if (!doc) return false;
 
     yyjson_val* root = yyjson_doc_get_root(doc);
+    if (!root || !yyjson_is_obj(root)) {
+        yyjson_doc_free(doc);
+        return false;
+    }
     yyjson_val* arr = yyjson_obj_get(root, "sources");
     if (!arr || !yyjson_is_arr(arr)) {
         yyjson_doc_free(doc);
@@ -235,8 +261,11 @@ bool LocalDatabase::save_user_state_locked() {
     if (!json) return false;
 
     std::string err;
-    bool ok = fs::atomic_write_file(fs::join_path(db_dir_, "user_state.json"), json, len, err);
+    const std::string path = fs::join_path(db_dir_, "user_state.json");
+    bool ok = fs::atomic_write_file(path, json, len, err);
+    if (ok) ok = verify_written_file(path, json, len, err);
     std::free(json);
+    if (!ok) Logger::instance().warn("DB", "Failed saving user_state.json: " + err);
     return ok;
 }
 
@@ -248,6 +277,10 @@ bool LocalDatabase::load_user_state_locked() {
     yyjson_doc* doc = yyjson_read(raw.data(), raw.size(), 0);
     if (!doc) return false;
     yyjson_val* root = yyjson_doc_get_root(doc);
+    if (!root || !yyjson_is_obj(root)) {
+        yyjson_doc_free(doc);
+        return false;
+    }
 
     favorites_set_.clear();
     favorites_order_.clear();
@@ -284,6 +317,7 @@ bool LocalDatabase::load_user_state_locked() {
 }
 
 bool LocalDatabase::save_downloads(const std::vector<DownloadTask>& tasks) {
+    std::lock_guard<std::mutex> lock(mu_);
     yyjson_mut_doc* doc = yyjson_mut_doc_new(nullptr);
     yyjson_mut_val* root = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, root);
@@ -318,12 +352,16 @@ bool LocalDatabase::save_downloads(const std::vector<DownloadTask>& tasks) {
     if (!json) return false;
 
     std::string err;
-    bool ok = fs::atomic_write_file(fs::join_path(db_dir_, "downloads.json"), json, len, err);
+    const std::string path = fs::join_path(db_dir_, "downloads.json");
+    bool ok = fs::atomic_write_file(path, json, len, err);
+    if (ok) ok = verify_written_file(path, json, len, err);
     std::free(json);
+    if (!ok) Logger::instance().warn("DB", "Failed saving downloads.json: " + err);
     return ok;
 }
 
 bool LocalDatabase::load_downloads(std::vector<DownloadTask>& out_tasks) const {
+    std::lock_guard<std::mutex> lock(mu_);
     out_tasks.clear();
     std::string raw;
     if (!fs::read_file_bytes(fs::join_path(db_dir_, "downloads.json"), raw, 4 * 1024 * 1024)) {
@@ -333,6 +371,10 @@ bool LocalDatabase::load_downloads(std::vector<DownloadTask>& out_tasks) const {
     if (!doc) return false;
 
     yyjson_val* root = yyjson_doc_get_root(doc);
+    if (!root || !yyjson_is_obj(root)) {
+        yyjson_doc_free(doc);
+        return false;
+    }
     yyjson_val* arr = yyjson_obj_get(root, "downloads");
     if (!arr || !yyjson_is_arr(arr)) {
         yyjson_doc_free(doc);

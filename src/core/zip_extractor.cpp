@@ -9,6 +9,7 @@
 #include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -32,8 +33,8 @@ uint32_t rd32(const uint8_t* p) {
 
 uint32_t crc32_update(uint32_t crc, const uint8_t* data, std::size_t len) {
     static uint32_t table[256];
-    static bool initialized = false;
-    if (!initialized) {
+    static std::once_flag init_flag;
+    std::call_once(init_flag, [&]() {
         for (uint32_t i = 0; i < 256; ++i) {
             uint32_t c = i;
             for (int k = 0; k < 8; ++k) {
@@ -41,8 +42,7 @@ uint32_t crc32_update(uint32_t crc, const uint8_t* data, std::size_t len) {
             }
             table[i] = c;
         }
-        initialized = true;
-    }
+    });
     crc = ~crc;
     for (std::size_t i = 0; i < len; ++i) {
         crc = table[(crc ^ data[i]) & 0xFFU] ^ (crc >> 8);
@@ -67,6 +67,57 @@ bool is_safe_relative_path(const std::string& rel) {
         pos = slash + 1;
     }
     // A trailing slash denotes a directory entry, handled by the caller.
+    return true;
+}
+
+bool is_within_root(const std::string& root, const std::string& path) {
+    if (root.empty() || path.empty()) return false;
+    if (root == "/") return path.size() > 1 && path[0] == '/';
+    if (path == root) return true;
+    return path.size() > root.size() &&
+           path.compare(0, root.size(), root) == 0 &&
+           path[root.size()] == '/';
+}
+
+// Resolve (and create if needed) each component of rel_dir under canonical root,
+// rejecting any component whose canonical path escapes the root (e.g. symlink).
+bool resolve_dir_within_root(const std::string& root,
+                             const std::string& rel_dir,
+                             std::string& out_canonical) {
+    std::string cur = root;
+    std::size_t pos = 0;
+    while (pos < rel_dir.size()) {
+        std::size_t slash = rel_dir.find('/', pos);
+        if (slash == std::string::npos) slash = rel_dir.size();
+        const std::string comp = rel_dir.substr(pos, slash - pos);
+        pos = slash + 1;
+        if (comp.empty()) continue;
+        const std::string next = fs::join_path(cur, comp);
+        if (!fs::exists(next)) {
+            if (!fs::mkdir_p(next)) return false;
+        }
+        const std::string canon = fs::realpath(next);
+        if (canon.empty() || !is_within_root(root, canon)) return false;
+        if (fs::is_regular_file(canon)) return false;
+        cur = canon;
+    }
+    out_canonical = cur;
+    return true;
+}
+
+bool resolve_file_within_root(const std::string& root,
+                              const std::string& rel,
+                              std::string& out_path) {
+    const std::size_t slash = rel.find_last_of('/');
+    const std::string rel_dir = (slash == std::string::npos) ? std::string() : rel.substr(0, slash);
+    const std::string name = (slash == std::string::npos) ? rel : rel.substr(slash + 1);
+    if (name.empty() || name == "." || name == "..") return false;
+    std::string parent;
+    if (!resolve_dir_within_root(root, rel_dir, parent)) return false;
+    out_path = fs::join_path(parent, name);
+    if (!is_within_root(root, out_path)) return false;
+    // Fail closed if the final target already exists as a symlink/directory/device.
+    if (fs::exists(out_path) && !fs::is_regular_file(out_path)) return false;
     return true;
 }
 
@@ -159,6 +210,11 @@ ZipExtractResult ZipExtractor::extract_memory(const uint8_t* data,
         res.error = "Failed to create destination directory: " + dest_dir;
         return res;
     }
+    const std::string canonical_dest = fs::realpath(dest_dir);
+    if (canonical_dest.empty()) {
+        res.error = "Failed to resolve destination directory: " + dest_dir;
+        return res;
+    }
 
     std::size_t pos = cd_offset;
     const std::size_t cd_end = static_cast<std::size_t>(cd_offset) + static_cast<std::size_t>(cd_size);
@@ -217,7 +273,11 @@ ZipExtractResult ZipExtractor::extract_memory(const uint8_t* data,
         if (rel.back() == '/') {
             std::string dir_rel = rel.substr(0, rel.size() - 1);
             if (is_safe_relative_path(dir_rel)) {
-                fs::mkdir_p(fs::join_path(dest_dir, dir_rel));
+                std::string canonical_dir;
+                if (!resolve_dir_within_root(canonical_dest, dir_rel, canonical_dir)) {
+                    Logger::instance().warn("Zip", "Blocked unsafe ZIP directory path: " + raw_name);
+                    ++res.files_skipped;
+                }
             }
             continue;
         }
@@ -263,8 +323,13 @@ ZipExtractResult ZipExtractor::extract_memory(const uint8_t* data,
         }
 
         const uint8_t* comp_ptr = data + static_cast<std::size_t>(payload_off);
-        std::string out_path = fs::join_path(dest_dir, rel);
-        fs::mkdir_p(fs::parent_dir(out_path));
+        // H1: resolve every component under the canonical destination and reject
+        // symlink escapes or non-regular pre-existing targets before writing.
+        std::string out_path;
+        if (!resolve_file_within_root(canonical_dest, rel, out_path)) {
+            res.error = "Path traversal detected for ZIP entry: " + rel;
+            return res;
+        }
 
         std::string payload;
         std::string werr;
@@ -302,7 +367,7 @@ ZipExtractResult ZipExtractor::extract_memory(const uint8_t* data,
 
 #if !defined(_WIN32)
         if (opts.chmod_prx_777 && ends_with_ci(out_path, ".prx")) {
-            ::chmod(out_path.c_str(), 0777);
+            ::chmod(out_path.c_str(), 0755);
         }
 #else
         (void)opts.chmod_prx_777;

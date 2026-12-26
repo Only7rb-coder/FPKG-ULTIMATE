@@ -75,6 +75,7 @@ public:
 private:
     void rebuild_index_locked();
     void load_cached_for_source_locked(CatalogSource& src);
+    void join_finished_sync_thread();
 
     LocalDatabase& db_;
     SettingsManager& settings_;

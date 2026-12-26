@@ -12,6 +12,7 @@ namespace fs {
 bool mkdir_p(const std::string& dir_path);
 bool exists(const std::string& path);
 bool is_regular_file(const std::string& path);
+bool is_symlink(const std::string& path);
 uint64_t file_size(const std::string& path);
 bool remove_file(const std::string& path);
 bool read_file_bytes(const std::string& path, std::string& out_data, uint64_t max_bytes = 64ULL * 1024ULL * 1024ULL);
@@ -28,6 +29,9 @@ StorageInfo query_storage_info(const std::string& data_root,
 
 std::string sanitize_filename(const std::string& raw, const std::string& fallback = "download.bin");
 std::string join_path(const std::string& base, const std::string& child);
+// Canonicalize an existing path (resolving symlinks, "." and ".."). Returns
+// empty string on failure. On Windows, resolves the path lexically if needed.
+std::string realpath(const std::string& path);
 std::string parent_dir(const std::string& path);
 std::string default_data_root();
 std::string default_asset_root();

@@ -16,6 +16,7 @@
 #if defined(_WIN32)
 #include "pkgi/core/win32_compat.hpp"
 #else
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -51,6 +52,32 @@ bool write_all(int fd, const uint8_t* data, std::size_t len) {
     return true;
 }
 
+std::string trim_trailing_slashes(std::string p) {
+    while (p.size() > 1 && (p.back() == '/' || p.back() == '\\')) p.pop_back();
+    return p;
+}
+
+bool safe_leaf_name(const std::string& name) {
+    return !name.empty() && name != "." && name != ".." &&
+           name.find('/') == std::string::npos &&
+           name.find('\\') == std::string::npos &&
+           name.find('\0') == std::string::npos;
+}
+
+bool valid_persisted_task(const DownloadTask& t, const AppSettings& cfg, bool allow_localhost) {
+    UrlValidationOptions uopts;
+    uopts.allow_localhost = allow_localhost;
+    if (!UrlValidator::validate(t.source_url, nullptr, nullptr, uopts)) return false;
+    const std::string dir = trim_trailing_slashes(cfg.download_dir);
+    if (dir.empty() || t.dest_path.empty()) return false;
+    if (fs::parent_dir(t.dest_path) != dir) return false;
+    const std::size_t slash = t.dest_path.find_last_of("/\\");
+    const std::string leaf = (slash == std::string::npos) ? t.dest_path : t.dest_path.substr(slash + 1);
+    if (!safe_leaf_name(leaf)) return false;
+    if (t.temp_path != t.dest_path + ".part") return false;
+    return true;
+}
+
 } // namespace
 
 DownloadManager::DownloadManager(LocalDatabase& db, SettingsManager& settings, HttpClient& http)
@@ -68,6 +95,23 @@ void DownloadManager::start(bool allow_localhost_urls) {
         std::lock_guard<std::mutex> lock(mu_);
         db_.load_downloads(tasks_);
         bool recovered = false;
+        // Reject persisted tasks whose paths escaped the configured download
+        // directory or whose URLs are no longer valid (tampered/corrupt state).
+        {
+            const AppSettings cfg = settings_.get();
+            std::vector<DownloadTask> valid;
+            valid.reserve(tasks_.size());
+            for (auto& t : tasks_) {
+                if (valid_persisted_task(t, cfg, allow_localhost_)) {
+                    valid.push_back(std::move(t));
+                } else {
+                    recovered = true;
+                }
+            }
+            if (valid.size() != tasks_.size()) {
+                tasks_.swap(valid);
+            }
+        }
         for (auto& t : tasks_) {
             // Any task left in Downloading/Verifying from a prior reboot/crash transitions to Paused
             // so the user can cleanly resume from the persisted .part byte offset.
@@ -105,8 +149,9 @@ void DownloadManager::stop() {
     {
         std::lock_guard<std::mutex> lock(mu_);
         for (auto& kv : active_controls_) {
+            // Shutdown behaves like pause: preserve .part data for resume, never
+            // discard it as an explicit user cancellation.
             kv.second->pause_requested.store(true);
-            kv.second->cancel_requested.store(true);
             kv.second->stop_requested.store(true);
         }
     }
@@ -171,6 +216,39 @@ std::string DownloadManager::enqueue(const CatalogEntry& entry, std::string& out
              t.state == DownloadState::Verifying)) {
             out_error = "Item is already in the download queue";
             return t.task_id;
+        }
+    }
+
+    // Different URLs can sanitize down to the same destination filename
+    // (e.g. "/a.pkg" and "/%61.pkg" -> "a.pkg"). Two workers writing the
+    // same dest/.part corrupt each other; disambiguate by content identity.
+    {
+        bool dest_collides = false;
+        for (const auto& t : tasks_) {
+            if (t.dest_path == dest &&
+                (t.state == DownloadState::Queued ||
+                 t.state == DownloadState::Downloading ||
+                 t.state == DownloadState::Paused ||
+                 t.state == DownloadState::Verifying)) {
+                dest_collides = true;
+                break;
+            }
+        }
+        if (dest_collides) {
+            std::string unique_part = (!entry.content_id.empty() ? entry.content_id
+                                                                 : Sha256::hash_string(entry.source_url).substr(0, 8));
+            dest = fs::join_path(cfg.download_dir, safe_name + "." + unique_part);
+            // Extremely unlikely, but verify the disambiguated name is free too.
+            for (const auto& t : tasks_) {
+                if (t.dest_path == dest &&
+                    (t.state == DownloadState::Queued ||
+                     t.state == DownloadState::Downloading ||
+                     t.state == DownloadState::Paused ||
+                     t.state == DownloadState::Verifying)) {
+                    out_error = "Another download already writes to this filename";
+                    return {};
+                }
+            }
         }
     }
 
@@ -380,7 +458,15 @@ void DownloadManager::scheduler_loop() {
         if (!next_id.empty()) {
             run_task(next_id, ctrl);
             std::lock_guard<std::mutex> lock(mu_);
-            active_controls_.erase(next_id);
+            // Erase only if the map still holds OUR control for this task.
+            // run_task() may leave the task Paused/Failed; the user can then
+            // resume/retry it and a new worker installs a *new* control under
+            // the same id. Unconditional erase would delete that new control
+            // and make pause/cancel/stop silently no-op (hang bug).
+            auto it = active_controls_.find(next_id);
+            if (it != active_controls_.end() && it->second == ctrl) {
+                active_controls_.erase(it);
+            }
             persist_locked();
         }
     }
@@ -406,11 +492,28 @@ void DownloadManager::run_task(const std::string& task_id, std::shared_ptr<Activ
             existing_offset = 0;
         }
 
-        int fd = ::open(snapshot.temp_path.c_str(), O_WRONLY | O_CREAT
+        int fd = -1;
 #if defined(_WIN32)
-                                                        | _O_BINARY
+        // Best effort: drop stale symlink/reparse .part entries before opening.
+        if (!fs::is_regular_file(snapshot.temp_path) && fs::file_size(snapshot.temp_path) > 0 &&
+            existing_offset == 0) {
+            fs::remove_file(snapshot.temp_path);
+        }
+        fd = ::open(snapshot.temp_path.c_str(), O_WRONLY | O_CREAT | _O_BINARY, 0644);
+#else
+        fd = ::open(snapshot.temp_path.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0644);
+        if (fd >= 0) {
+            struct stat st{};
+            if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+                ::close(fd);
+                ::unlink(snapshot.temp_path.c_str());
+                fd = -1;
+            } else {
+                int fl = ::fcntl(fd, F_GETFL, 0);
+                if (fl >= 0) ::fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
+            }
+        }
 #endif
-                                                        , 0644);
         if (fd < 0) {
             std::lock_guard<std::mutex> lock(mu_);
             for (auto& t : tasks_) {
@@ -511,10 +614,14 @@ void DownloadManager::run_task(const std::string& task_id, std::shared_ptr<Activ
         if (::close(fd) != 0) write_error = true;
 
         // Validate Range response consistency: a 206 must begin at the requested offset.
-        bool range_mismatch = (resp.status_code == 206 && resp.has_content_range &&
-                               resp.content_range_start != existing_offset);
+        // RFC 9110 requires Content-Range in every 206; if absent no mismatch is
+        // detected, allowing an attacker to promote arbitrary bytes when total
+        // size is unknown (snapshot.total_bytes == 0).
+        bool range_mismatch = (resp.status_code == 206 &&
+                      (!resp.has_content_range || resp.content_range_start != existing_offset));
         if (resp.ok && existing_offset > 0 &&
-            (resp.status_code == 200 || range_mismatch) && clean_restarts < 2) {
+            (resp.status_code == 200 || range_mismatch) && clean_restarts < 2 &&
+            !ctrl->stop_requested.load()) {
             Logger::instance().warn("Download", "Server ignored or mismatched Range header for " + task_id +
                                                      "; restarting clean download from byte 0");
             fs::remove_file(snapshot.temp_path);
@@ -731,6 +838,40 @@ void DownloadManager::run_task(const std::string& task_id, std::shared_ptr<Activ
                 }
             }
             return;
+        }
+
+        // Re-check cancellation flags after rename to avoid exposing a
+        // cancelled/paused download in the small TOCTOU window between the
+        // final check and the rename above.
+        if (ctrl->cancel_requested.load()) {
+            fs::remove_file(snapshot.dest_path);
+            std::lock_guard<std::mutex> lock(mu_);
+            for (auto& t : tasks_) {
+                if (t.task_id == task_id) {
+                    t.state = DownloadState::Cancelled;
+                    t.speed_bps = 0.0;
+                    t.eta_seconds = -1.0;
+                    t.error_message = "Cancelled by user";
+                }
+            }
+            return;
+        }
+        if (ctrl->stop_requested.load()) {
+            // Pause after promotion: move the verified file back to .part so resume
+            // keeps its progress; if that fails, treat the already-promoted file as done.
+            if (::rename(snapshot.dest_path.c_str(), snapshot.temp_path.c_str()) == 0) {
+                std::lock_guard<std::mutex> lock(mu_);
+                for (auto& t : tasks_) {
+                    if (t.task_id == task_id) {
+                        t.state = DownloadState::Paused;
+                        t.downloaded_bytes = final_part_size;
+                        t.speed_bps = 0.0;
+                        t.eta_seconds = -1.0;
+                        t.error_message.clear();
+                    }
+                }
+                return;
+            }
         }
 
         {

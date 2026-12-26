@@ -102,7 +102,95 @@ private:
     std::thread th_;
 };
 
+// Serves /redirect with a 302 whose body must never reach the caller's sink,
+// then /final with the real body.
+class RedirectBodyServer {
+public:
+    RedirectBodyServer() = default;
+    ~RedirectBodyServer() { stop(); }
+
+    uint16_t start() {
+        test_socket_init();
+        listen_fd_ = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        int yes = 1;
+        ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
+        if (test_socket_bind_listen(listen_fd_, 0) != 0 || test_socket_get_port(listen_fd_, port_) != 0) {
+            test_socket_close(listen_fd_);
+            listen_fd_ = kInvalidTestSocket;
+            return 0;
+        }
+        ::listen(listen_fd_, 8);
+        running_.store(true);
+        th_ = std::thread([this]() { serve(); });
+        return port_;
+    }
+
+    void stop() {
+        if (!running_.exchange(false)) return;
+        if (listen_fd_ != kInvalidTestSocket) {
+            ::shutdown(listen_fd_, 2);
+            test_socket_close(listen_fd_);
+            listen_fd_ = kInvalidTestSocket;
+        }
+        if (th_.joinable()) th_.join();
+        test_socket_shutdown();
+    }
+
+private:
+    void serve() {
+        while (running_.load()) {
+            test_socket_t cfd = ::accept(listen_fd_, nullptr, nullptr);
+            if (cfd == kInvalidTestSocket) break;
+            char req[1024];
+            long r = test_socket_recv(cfd, req, sizeof(req) - 1, 0);
+            std::string request = (r > 0) ? std::string(req, static_cast<std::size_t>(r)) : std::string();
+            std::string resp;
+            if (request.find("GET /redirect") != std::string::npos) {
+                const std::string body = "REDIRECT_BODY_MUST_NOT_REACH_SINK";
+                resp = "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: " +
+                       std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+            } else {
+                const std::string body = "FINAL_BODY";
+                resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(body.size()) +
+                       "\r\nConnection: close\r\n\r\n" + body;
+            }
+            test_socket_send(cfd, resp.data(), resp.size(), MSG_NOSIGNAL);
+            test_socket_close(cfd);
+        }
+    }
+
+    test_socket_t listen_fd_ = kInvalidTestSocket;
+    uint16_t port_ = 0;
+    std::atomic<bool> running_{false};
+    std::thread th_;
+};
+
 } // namespace
+
+PKGI_TEST(http_client_redirect_body_is_not_forwarded_to_sink) {
+    RedirectBodyServer srv;
+    uint16_t port = srv.start();
+    PKGI_EXPECT(port != 0);
+
+    HttpClient http;
+    PKGI_EXPECT(http.init());
+    HttpRequestConfig cfg;
+    cfg.allow_localhost = true;
+    std::string received;
+    HttpResponse resp = http.get_stream(
+        "http://127.0.0.1:" + std::to_string(port) + "/redirect",
+        cfg,
+        [&](const uint8_t* data, std::size_t len) {
+            received.append(reinterpret_cast<const char*>(data), len);
+            return true;
+        });
+    PKGI_EXPECT(resp.ok);
+    PKGI_EXPECT_EQ(resp.status_code, 200);
+    PKGI_EXPECT_EQ(received, std::string("FINAL_BODY"));
+    PKGI_EXPECT(received.find("REDIRECT_BODY") == std::string::npos);
+
+    srv.stop();
+}
 
 PKGI_TEST(catalog_first_time_install_and_builtin_sources) {
     auto builtins = get_builtin_catalog_sources();

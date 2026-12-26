@@ -60,18 +60,19 @@ private:
     SettingsManager& settings_;
     HttpClient& http_;
 
-    // UI-thread-owned LRU texture map
+    // LRU texture map and cross-thread request/upload queues. Guarded by mu_.
     std::list<LruEntry> lru_list_;
     std::unordered_map<std::string, std::list<LruEntry>::iterator> lru_map_;
 
-    // Cross-thread request & upload queues
     mutable std::mutex mu_;
+    std::mutex disk_mu_;
     std::condition_variable cv_;
     std::deque<std::string> pending_urls_;
     std::unordered_set<std::string> in_flight_or_failed_;
     std::deque<DecodedImage> ready_uploads_;
 
     std::atomic<bool> running_{false};
+    std::atomic<bool> cancel_requested_{false};
     std::atomic<uint64_t> disk_bytes_{0};
     std::thread worker_;
 };

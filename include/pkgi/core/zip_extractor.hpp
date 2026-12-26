@@ -21,7 +21,8 @@ struct ZipExtractOptions {
     // Safety limits
     std::size_t max_entries = 16384;
     uint64_t max_total_bytes = 256ULL * 1024ULL * 1024ULL;
-    bool chmod_prx_777 = true;
+    // Legacy toggle; extraction now uses 0755 for .prx files by default.
+    bool chmod_prx_777 = false;
 };
 
 struct ZipExtractResult {

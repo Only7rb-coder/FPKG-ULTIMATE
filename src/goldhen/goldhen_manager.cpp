@@ -45,6 +45,23 @@ std::string to_lower_str(const std::string& s) {
     return out;
 }
 
+bool is_safe_plugin_filename(const std::string& name) {
+    if (name.empty() || name.size() > 128) return false;
+    if (name == "." || name == "..") return false;
+    for (unsigned char c : name) {
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '+';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool ends_with_ci(const std::string& s, const char* suffix) {
+    const std::size_t slen = std::strlen(suffix);
+    if (s.size() < slen) return false;
+    return to_lower_str(s.substr(s.size() - slen)) == to_lower_str(suffix);
+}
+
 std::string trim_ws(const std::string& s) {
     std::size_t a = 0;
     while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
@@ -352,6 +369,14 @@ bool GoldHenManager::save_plugins_ini_locked() {
 
 bool GoldHenManager::set_plugin_enabled_in_ini(const std::string& prx_filename, bool enable) {
     std::lock_guard<std::mutex> lock(mu_);
+    return set_plugin_enabled_in_ini_locked(prx_filename, enable);
+}
+
+bool GoldHenManager::set_plugin_enabled_in_ini_locked(const std::string& prx_filename, bool enable) {
+    if (!is_safe_plugin_filename(prx_filename)) {
+        Logger::instance().warn("GoldHEN", "Rejected unsafe plugin filename for plugins.ini");
+        return false;
+    }
     load_plugins_ini_locked();
 
     const std::string target_lower = to_lower_str(prx_filename);
@@ -413,9 +438,12 @@ bool GoldHenManager::set_plugin_enabled_in_ini(const std::string& prx_filename, 
 
 bool GoldHenManager::toggle_plugin_enabled(const std::string& plugin_id, std::string& out_msg) {
     PluginEntry target;
-    bool found = false;
+    bool next_state = false;
     {
+        // Hold mu_ across snapshot + INI mutation so concurrent refreshes cannot
+        // cause lost updates or toggle based on stale state.
         std::lock_guard<std::mutex> lock(mu_);
+        bool found = false;
         for (const auto& p : plugins_) {
             if (p.id == plugin_id) {
                 target = p;
@@ -423,20 +451,23 @@ bool GoldHenManager::toggle_plugin_enabled(const std::string& plugin_id, std::st
                 break;
             }
         }
-    }
-    if (!found) {
-        out_msg = "Unknown plugin ID";
-        return false;
-    }
-    if (!target.installed) {
-        out_msg = target.filename + " is not installed yet";
-        return false;
-    }
-
-    bool next_state = !target.enabled;
-    if (!set_plugin_enabled_in_ini(target.filename, next_state)) {
-        out_msg = "Failed to update " + plugins_ini_path_;
-        return false;
+        if (!found) {
+            out_msg = "Unknown plugin ID";
+            return false;
+        }
+        if (!target.installed) {
+            out_msg = target.filename + " is not installed yet";
+            return false;
+        }
+        if (!is_safe_plugin_filename(target.filename)) {
+            out_msg = "Refusing unsafe plugin filename";
+            return false;
+        }
+        next_state = !target.enabled;
+        if (!set_plugin_enabled_in_ini_locked(target.filename, next_state)) {
+            out_msg = "Failed to update " + plugins_ini_path_;
+            return false;
+        }
     }
 
     out_msg = target.name + (next_state ? " ENABLED in plugins.ini" : " DISABLED in plugins.ini");
@@ -928,8 +959,8 @@ bool GoldHenManager::download_and_install_official_plugins_zip(std::string& out_
     bool ini_exists = fs::exists(plugins_ini_path_);
     zopts.filter = [ini_exists](const std::string& rel) -> bool {
         // Never overwrite an existing user plugins.ini
-        if (rel == "plugins.ini" && ini_exists) return false;
-        return true;
+        if (rel == "plugins.ini") return !ini_exists;
+        return rel.rfind("plugins/", 0) == 0 && ends_with_ci(rel, ".prx");
     };
 
     ZipExtractResult zr = ZipExtractor::extract_memory(
@@ -954,6 +985,10 @@ bool GoldHenManager::download_and_install_official_plugins_zip(std::string& out_
 }
 
 bool GoldHenManager::download_and_install_standalone_plugin(const PluginEntry& p, std::string& out_msg) {
+    if (!is_safe_plugin_filename(p.filename)) {
+        out_msg = "Refusing unsafe plugin filename: " + p.filename;
+        return false;
+    }
     set_progress(true, 0.20f, "Checking latest " + p.name + " on GitHub...");
 
     std::string tag = p.version;
@@ -1003,7 +1038,7 @@ bool GoldHenManager::download_and_install_standalone_plugin(const PluginEntry& p
         return false;
     }
 #if !defined(_WIN32)
-    ::chmod(dst.c_str(), 0777);
+    ::chmod(dst.c_str(), 0755);
 #endif
 
     {
@@ -1062,6 +1097,9 @@ bool GoldHenManager::download_and_install_patches_zip(std::string& out_msg) {
 
     set_progress(true, 0.55f, "Extracting XML 60 FPS patches to " + patches_dir_ + "...");
     ZipExtractOptions zopts;
+    zopts.filter = [](const std::string& rel) -> bool {
+        return rel.rfind("patches/xml/", 0) == 0 && ends_with_ci(rel, ".xml");
+    };
     zopts.on_progress = [this](std::size_t done, std::size_t tot) {
         float frac = (tot > 0) ? (0.55f + 0.40f * (static_cast<float>(done) / static_cast<float>(tot))) : 0.75f;
         set_progress(true, frac, "Extracting patches (" + std::to_string(done) + "/" + std::to_string(tot) + ")...");

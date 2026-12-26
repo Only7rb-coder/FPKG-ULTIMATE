@@ -76,11 +76,99 @@ bool is_loopback_host(const std::string& host_lower) {
         host_lower == "0.0.0.0" || host_lower == "[::]" || host_lower == "::") {
         return true;
     }
-    // Entire 127.0.0.0/8 loopback block
+    // Entire 127.0.0.0/8 loopback block (numeric hosts only).
     if (host_lower.rfind("127.", 0) == 0) {
         std::size_t dots = 0;
-        for (char c : host_lower) if (c == '.') ++dots;
-        return dots == 3;
+        bool numeric = true;
+        for (char c : host_lower) {
+            if (c == '.') ++dots;
+            else if (!std::isdigit(static_cast<unsigned char>(c))) numeric = false;
+        }
+        return numeric && dots == 3;
+    }
+    return false;
+}
+
+bool is_numeric_host(const std::string& host) {
+    if (host.empty()) return false;
+    for (unsigned char c : host) {
+        if (!std::isdigit(c) && c != '.') return false;
+    }
+    return true;
+}
+
+// Strict dotted-quad parser. Rejects shorthand (127.1), octal/hex and
+// out-of-range octets so libcurl/glibc cannot reinterpret the host.
+bool parse_ipv4_strict(const std::string& host, uint8_t out[4]) {
+    std::size_t pos = 0;
+    for (int i = 0; i < 4; ++i) {
+        std::size_t slash = host.find('.', pos);
+        if (i < 3) {
+            if (slash == std::string::npos) return false;
+        } else {
+            if (slash != std::string::npos) return false;
+            slash = host.size();
+        }
+        const std::size_t len = slash - pos;
+        if (len == 0 || len > 3) return false;
+        if (len > 1 && host[pos] == '0') return false;
+        unsigned v = 0;
+        for (std::size_t j = pos; j < slash; ++j) {
+            if (!std::isdigit(static_cast<unsigned char>(host[j]))) return false;
+            v = v * 10U + static_cast<unsigned>(host[j] - '0');
+        }
+        if (v > 255U) return false;
+        out[i] = static_cast<uint8_t>(v);
+        pos = slash + 1;
+    }
+    return true;
+}
+
+bool is_public_ipv4(const uint8_t o[4]) {
+    if (o[0] == 0 || o[0] == 10 || o[0] == 127 || o[0] >= 224) return false;
+    if (o[0] == 100 && o[1] >= 64 && o[1] <= 127) return false;   // CGNAT 100.64/10
+    if (o[0] == 169 && o[1] == 254) return false;                 // link-local
+    if (o[0] == 172 && o[1] >= 16 && o[1] <= 31) return false;    // 172.16/12
+    if (o[0] == 192 && o[1] == 168) return false;                 // 192.168/16
+    if (o[0] == 192 && o[1] == 0 && o[2] == 0) return false;      // 192.0.0/24
+    if (o[0] == 192 && o[1] == 0 && o[2] == 2) return false;      // TEST-NET-1
+    if (o[0] == 198 && (o[1] == 18 || o[1] == 19)) return false;  // benchmarking
+    if (o[0] == 198 && o[1] == 51 && o[2] == 100) return false;   // TEST-NET-2
+    if (o[0] == 203 && o[1] == 0 && o[2] == 113) return false;    // TEST-NET-3
+    return true;
+}
+
+bool is_public_ipv6_literal(const std::string& bracketed_lower) {
+    if (bracketed_lower.size() < 4 || bracketed_lower.front() != '[' ||
+        bracketed_lower.back() != ']') {
+        return false;
+    }
+    const std::string inner = bracketed_lower.substr(1, bracketed_lower.size() - 2);
+    if (inner.empty() || inner[0] == ':') return false; // ::, ::1, ::ffff:...
+    if (inner.rfind("2001:db8:", 0) == 0 || inner == "2001:db8") return false;
+    std::size_t colon = inner.find(':');
+    const std::string first = (colon == std::string::npos) ? inner : inner.substr(0, colon);
+    if (first.empty() || first.size() > 4) return false;
+    unsigned v = 0;
+    for (char c : first) {
+        if (!std::isxdigit(static_cast<unsigned char>(c))) return false;
+        v = (v << 4) | static_cast<unsigned>(std::isdigit(static_cast<unsigned char>(c))
+                                                 ? (c - '0')
+                                                 : (std::tolower(static_cast<unsigned char>(c)) - 'a' + 10));
+    }
+    // Only global unicast 2000::/3 is accepted.
+    return v >= 0x2000U && v <= 0x3fffU;
+}
+
+bool has_blocked_local_suffix(const std::string& host_lower) {
+    static const char* const kSuffixes[] = {
+        ".local", ".internal", ".lan", ".home.arpa", ".localhost"};
+    for (const char* suffix : kSuffixes) {
+        const std::size_t slen = std::strlen(suffix);
+        if (host_lower.size() >= slen &&
+            host_lower.compare(host_lower.size() - slen, slen, suffix) == 0) {
+            return true;
+        }
     }
     return false;
 }
@@ -207,14 +295,39 @@ bool UrlValidator::validate(const std::string& url,
 
     std::string host_lower = to_lower_ascii(host);
     bool loopback = is_loopback_host(host_lower);
-    if (loopback) {
-        if (!opts.allow_localhost) {
-            return fail("Loopback URL rejected for untrusted catalog");
+    if (host.front() == '[') {
+        if (loopback) {
+            if (!opts.allow_localhost) {
+                return fail("Loopback URL rejected for untrusted catalog");
+            }
+        } else if (!is_public_ipv6_literal(host_lower)) {
+            return fail("Non-public IPv6 address rejected");
         }
-    } else if (host.front() != '[') {
-        // Require a dotted FQDN (or dotted IPv4); single-label hosts are ambiguous on PS4.
-        if (host.find('.') == std::string::npos) {
-            return fail("Host must be a valid FQDN or IP");
+    } else if (is_numeric_host(host_lower)) {
+        uint8_t octets[4]{};
+        if (!parse_ipv4_strict(host_lower, octets)) {
+            return fail("Malformed numeric IP host");
+        }
+        if (loopback) {
+            if (!opts.allow_localhost) {
+                return fail("Loopback URL rejected for untrusted catalog");
+            }
+        } else if (!is_public_ipv4(octets)) {
+            return fail("Private or reserved IP address rejected");
+        }
+    } else {
+        if (loopback) {
+            if (!opts.allow_localhost) {
+                return fail("Loopback URL rejected for untrusted catalog");
+            }
+        } else {
+            // Require a dotted FQDN; single-label hosts are ambiguous on PS4.
+            if (host.find('.') == std::string::npos) {
+                return fail("Host must be a valid FQDN or IP");
+            }
+            if (has_blocked_local_suffix(host_lower)) {
+                return fail("Local-only hostname rejected");
+            }
         }
     }
 

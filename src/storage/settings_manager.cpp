@@ -9,6 +9,29 @@
 
 namespace pkgi {
 
+namespace {
+
+// Proxy URLs are user-supplied and passed to libcurl; reject control bytes,
+// quotes, backslashes and absurd lengths rather than allowing option/CRLF tricks.
+bool is_safe_proxy_url(const std::string& proxy) {
+    if (proxy.size() > 2048) return false;
+    for (unsigned char c : proxy) {
+        if (c <= 0x20 || c >= 0x7F) return false;
+        if (c == '"' || c == '\'' || c == '`' || c == '\\') return false;
+    }
+    if (!proxy.empty()) {
+        const std::string lower = to_lower_ascii(proxy);
+        if (lower.rfind("http://", 0) != 0 && lower.rfind("https://", 0) != 0 &&
+            lower.rfind("socks4://", 0) != 0 && lower.rfind("socks4a://", 0) != 0 &&
+            lower.rfind("socks5://", 0) != 0 && lower.rfind("socks5h://", 0) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
 SettingsManager::SettingsManager(const std::string& data_root)
     : data_root_(data_root),
       config_path_(fs::join_path(fs::join_path(data_root, "config"), "settings.json")) {
@@ -19,15 +42,16 @@ void SettingsManager::reset_defaults() {
     std::lock_guard<std::mutex> lock(mu_);
     settings_ = AppSettings{};
     settings_.download_dir = fs::join_path(data_root_, "downloads");
-#if defined(__PS4__)
-    // Legacy PS4 firmware root CA stores frequently lack modern Let's Encrypt ISRG Root X1
-    settings_.verify_tls = false;
-#else
+    // Fail closed: TLS verification is on by default on every platform. Users on
+    // legacy PS4 firmwares whose root CA store lacks modern CAs can opt out in
+    // settings.json (verify_tls=false), but the default must be secure.
     settings_.verify_tls = true;
-#endif
 }
 
 bool SettingsManager::load() {
+    // Always start from clean defaults so a partially populated settings file
+    // cannot inherit stale values (e.g. verify_tls=false) from an earlier load.
+    reset_defaults();
     std::string raw;
     if (!fs::read_file_bytes(config_path_, raw, 1024 * 1024)) {
         return save();
@@ -75,7 +99,13 @@ bool SettingsManager::load() {
     settings_.transfer_timeout_sec = std::max(5, std::min(300, get_int("transfer_timeout_sec", 30)));
     settings_.max_retries = std::max(0, std::min(10, get_int("max_retries", 3)));
     settings_.verify_tls = get_bool("verify_tls", settings_.verify_tls);
-    settings_.proxy_url = get_str("proxy_url", "");
+    const std::string proxy = get_str("proxy_url", "");
+    if (is_safe_proxy_url(proxy)) {
+        settings_.proxy_url = proxy;
+    } else {
+        settings_.proxy_url.clear();
+        Logger::instance().warn("Settings", "Ignoring invalid proxy_url in settings.json");
+    }
 
     settings_.auto_update_catalogs = get_bool("auto_update_catalogs", true);
     settings_.update_frequency_hours = std::max(1, std::min(720, get_int("update_frequency_hours", 12)));
@@ -166,6 +196,10 @@ void SettingsManager::update(const AppSettings& settings) {
     {
         std::lock_guard<std::mutex> lock(mu_);
         settings_ = settings;
+        if (!is_safe_proxy_url(settings_.proxy_url)) {
+            Logger::instance().warn("Settings", "Ignoring invalid proxy_url in update");
+            settings_.proxy_url.clear();
+        }
     }
     Logger::instance().set_verbose(settings.verbose_debug_logs);
     save();

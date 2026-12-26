@@ -3,11 +3,14 @@
 #include "pkgi/core/logger.hpp"
 #include "pkgi/core/url_validator.hpp"
 
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <thread>
 
 #if defined(__PS4__)
 #include <orbis/Http.h>
@@ -129,9 +132,7 @@ HttpClient::~HttpClient() {
     shutdown();
 }
 
-bool HttpClient::init() {
-    if (initialized_) return true;
-
+bool HttpClient::init_backend_locked() {
     if (sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET) < 0 ||
         sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NETCTL) < 0 ||
         sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SSL) < 0 ||
@@ -165,7 +166,7 @@ bool HttpClient::init() {
     ret = sceSslInit(SSL_POOLSIZE * 8);
     if (ret < 0) {
         Logger::instance().error("HTTP", fmt_hex_err("sceSslInit failed", ret));
-        shutdown();
+        shutdown_backend_locked();
         return false;
     }
     ssl_ctx_id_ = ret;
@@ -173,16 +174,15 @@ bool HttpClient::init() {
     ret = sceHttpInit(net_mem_id_, ssl_ctx_id_, LIBHTTP_POOLSIZE * 16);
     if (ret < 0) {
         Logger::instance().error("HTTP", fmt_hex_err("sceHttpInit failed", ret));
-        shutdown();
+        shutdown_backend_locked();
         return false;
     }
     http_ctx_id_ = ret;
-    initialized_ = true;
     Logger::instance().info("HTTP", "PS4 libSceHttp/libSceSsl initialized");
     return true;
 }
 
-void HttpClient::shutdown() {
+void HttpClient::shutdown_backend_locked() {
     if (http_ctx_id_ >= 0) {
         sceHttpTerm(http_ctx_id_);
         http_ctx_id_ = -1;
@@ -194,15 +194,13 @@ void HttpClient::shutdown() {
     if (net_mem_id_ >= 0) {
         sceNetPoolDestroy(net_mem_id_);
         net_mem_id_ = -1;
-    }
-    if (initialized_) {
         sceNetCtlTerm();
         sceNetTerm();
     }
-    initialized_ = false;
 }
 
 bool HttpClient::is_network_available() {
+    std::lock_guard<std::mutex> lock(lifecycle_mu_);
     if (!initialized_) return false;
     OrbisNetCtlInfo info{};
     if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_IP_ADDRESS, &info) < 0) return false;
@@ -210,6 +208,7 @@ bool HttpClient::is_network_available() {
 }
 
 std::string HttpClient::local_ip_address() {
+    std::lock_guard<std::mutex> lock(lifecycle_mu_);
     if (!initialized_) return "Offline";
     OrbisNetCtlInfo info{};
     if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_IP_ADDRESS, &info) < 0 ||
@@ -219,16 +218,12 @@ std::string HttpClient::local_ip_address() {
     return std::string(info.ip_address);
 }
 
-HttpResponse HttpClient::get_stream(const std::string& url,
-                                    const HttpRequestConfig& cfg,
-                                    const HttpWriteCallback& on_data,
-                                    const HttpProgressCallback& on_progress,
-                                    const std::atomic<bool>* cancel_flag) {
+HttpResponse HttpClient::get_stream_impl(const std::string& url,
+                                         const HttpRequestConfig& cfg,
+                                         const HttpWriteCallback& on_data,
+                                         const HttpProgressCallback& on_progress,
+                                         const std::atomic<bool>* cancel_flag) {
     HttpResponse resp;
-    if (!initialized_ && !init()) {
-        resp.error = "PS4 HTTP subsystem not initialized";
-        return resp;
-    }
 
     UrlValidationOptions uopts;
     uopts.allow_localhost = cfg.allow_localhost;
@@ -250,10 +245,18 @@ HttpResponse HttpClient::get_stream(const std::string& url,
         }
 
         bool verify_flag = cfg.verify_tls;
-        sceHttpsSetSslCallback(tpl, ps4_ssl_callback, &verify_flag);
+        const int32_t cb_ret = sceHttpsSetSslCallback(tpl, ps4_ssl_callback, &verify_flag);
+        if (cb_ret < 0) {
+            resp.error = fmt_hex_err("sceHttpsSetSslCallback failed", cb_ret);
+            sceHttpDeleteTemplate(tpl);
+            return resp;
+        }
         if (!cfg.verify_tls) {
             // Disable strict PS4 CA verification flags when PS4 Compat mode is active
-            sceHttpsDisableOption(tpl, 0x01U);
+            const int32_t opt_ret = sceHttpsDisableOption(tpl, 0x01U);
+            if (opt_ret < 0) {
+                Logger::instance().warn("HTTP", fmt_hex_err("sceHttpsDisableOption failed", opt_ret));
+            }
         }
         // GitHub release redirects can carry ~5 KiB of response headers; the
         // default PS4 limit is smaller and fails sceHttpSendRequest with
@@ -370,6 +373,20 @@ HttpResponse HttpClient::get_stream(const std::string& url,
             uint8_t buf[32768];
             uint64_t total_read = 0;
             bool write_ok = true;
+            // Watchdog unblocks a stalled sceHttpReadData() promptly when cancel is requested.
+            std::atomic<bool> read_done{false};
+            std::thread watchdog;
+            if (cancel_flag) {
+                watchdog = std::thread([&]() {
+                    while (!read_done.load(std::memory_order_relaxed)) {
+                        if (cancel_flag->load()) {
+                            sceHttpAbortRequest(req);
+                            return;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    }
+                });
+            }
             for (;;) {
                 if (cancel_flag && cancel_flag->load()) {
                     sceHttpAbortRequest(req);
@@ -380,17 +397,25 @@ HttpResponse HttpClient::get_stream(const std::string& url,
                 }
                 int32_t n = sceHttpReadData(req, buf, sizeof(buf));
                 if (n < 0) {
-                    resp.error = fmt_hex_err("Network read interrupted", n);
+                    if (cancel_flag && cancel_flag->load()) {
+                        resp.cancelled = true;
+                        resp.error = "Transfer cancelled";
+                    } else {
+                        resp.error = fmt_hex_err("Network read interrupted", n);
+                    }
                     write_ok = false;
                     break;
                 }
                 if (n == 0) break;
-                total_read += static_cast<uint64_t>(n);
-                if (cfg.max_response_bytes > 0 && total_read > cfg.max_response_bytes) {
+                const uint64_t chunk = static_cast<uint64_t>(n);
+                if (cfg.max_response_bytes > 0 &&
+                    (total_read > cfg.max_response_bytes ||
+                     chunk > cfg.max_response_bytes - total_read)) {
                     resp.error = "Response exceeded maximum allowed size";
                     write_ok = false;
                     break;
                 }
+                total_read += chunk;
                 if (on_data && !on_data(buf, static_cast<std::size_t>(n))) {
                     resp.cancelled = cancel_flag && cancel_flag->load();
                     if (resp.error.empty()) resp.error = "Write sink aborted transfer";
@@ -401,6 +426,8 @@ HttpResponse HttpClient::get_stream(const std::string& url,
                     on_progress(total_read, resp.content_length);
                 }
             }
+            read_done.store(true, std::memory_order_relaxed);
+            if (watchdog.joinable()) watchdog.join();
             resp.ok = write_ok;
         } else {
             resp.error = "HTTP error status " + std::to_string(status);
@@ -430,6 +457,7 @@ struct CurlStreamCtx {
     uint64_t max_bytes = 0;
     uint64_t downloaded = 0;
     uint64_t content_length = 0;
+    int status_code = 0;
     bool accepts_ranges = false;
     bool limit_exceeded = false;
     bool sink_failed = false;
@@ -466,6 +494,11 @@ std::size_t curl_header_cb(char* buffer, std::size_t size, std::size_t nitems, v
     if (lower.rfind("http/", 0) == 0) {
         ctx->accepts_ranges = false;
         ctx->content_length = 0;
+        ctx->status_code = 0;
+        const std::size_t sp = lower.find(' ');
+        if (sp != std::string::npos) {
+            ctx->status_code = std::atoi(lower.c_str() + sp + 1);
+        }
         ctx->etag.clear();
         ctx->range_start.clear();
         ctx->range_end.clear();
@@ -495,10 +528,17 @@ std::size_t curl_header_cb(char* buffer, std::size_t size, std::size_t nitems, v
 }
 
 std::size_t curl_write_cb(char* ptr, std::size_t size, std::size_t nmemb, void* userdata) {
+    if (nmemb != 0 && size > (static_cast<std::size_t>(-1) / nmemb)) {
+        return 0;
+    }
     std::size_t bytes = size * nmemb;
     auto* ctx = static_cast<CurlStreamCtx*>(userdata);
     if (ctx->cancel_flag && ctx->cancel_flag->load()) {
         return 0;
+    }
+    // Never forward redirect or error bodies into the caller's sink.
+    if (ctx->status_code != 200 && ctx->status_code != 206) {
+        return bytes;
     }
     if (ctx->max_bytes > 0 && (bytes > ctx->max_bytes || ctx->downloaded > ctx->max_bytes - bytes)) {
         ctx->limit_exceeded = true;
@@ -534,44 +574,38 @@ HttpClient::~HttpClient() {
     shutdown();
 }
 
-bool HttpClient::init() {
+bool HttpClient::init_backend_locked() {
     std::lock_guard<std::mutex> lock(g_curl_init_mu);
-    if (initialized_) return true;
     if (g_curl_users == 0 && curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
         return false;
     }
     ++g_curl_users;
-    initialized_ = true;
     return true;
 }
 
-void HttpClient::shutdown() {
+void HttpClient::shutdown_backend_locked() {
     std::lock_guard<std::mutex> lock(g_curl_init_mu);
-    if (!initialized_) return;
-    initialized_ = false;
     if (--g_curl_users == 0) {
         curl_global_cleanup();
     }
 }
 
 bool HttpClient::is_network_available() {
+    std::lock_guard<std::mutex> lock(lifecycle_mu_);
     return initialized_;
 }
 
 std::string HttpClient::local_ip_address() {
+    std::lock_guard<std::mutex> lock(lifecycle_mu_);
     return initialized_ ? "Host Network (Online)" : "Offline";
 }
 
-HttpResponse HttpClient::get_stream(const std::string& url,
-                                    const HttpRequestConfig& cfg,
-                                    const HttpWriteCallback& on_data,
-                                    const HttpProgressCallback& on_progress,
-                                    const std::atomic<bool>* cancel_flag) {
+HttpResponse HttpClient::get_stream_impl(const std::string& url,
+                                         const HttpRequestConfig& cfg,
+                                         const HttpWriteCallback& on_data,
+                                         const HttpProgressCallback& on_progress,
+                                         const std::atomic<bool>* cancel_flag) {
     HttpResponse resp;
-    if (!initialized_ && !init()) {
-        resp.error = "libcurl initialization failed";
-        return resp;
-    }
 
     CurlStreamCtx ctx;
     ctx.on_data = &on_data;
@@ -644,6 +678,7 @@ HttpResponse HttpClient::get_stream(const std::string& url,
         // Reset per-hop header/progress accumulators.
         ctx.downloaded = 0;
         ctx.content_length = 0;
+        ctx.status_code = 0;
         ctx.accepts_ranges = false;
         ctx.limit_exceeded = false;
         ctx.sink_failed = false;
@@ -730,6 +765,62 @@ HttpResponse HttpClient::get_stream(const std::string& url,
 }
 
 #endif // __PS4__
+
+bool HttpClient::init() {
+    std::lock_guard<std::mutex> lock(lifecycle_mu_);
+    if (initialized_) return true;
+    if (shutting_down_) return false;
+    if (!init_backend_locked()) return false;
+    initialized_ = true;
+    return true;
+}
+
+void HttpClient::shutdown() {
+    std::unique_lock<std::mutex> lock(lifecycle_mu_);
+    if (!initialized_) return;
+    shutting_down_ = true;
+    lifecycle_cv_.wait(lock, [this]() { return active_requests_ == 0; });
+    shutdown_backend_locked();
+    initialized_ = false;
+    shutting_down_ = false;
+    lock.unlock();
+    lifecycle_cv_.notify_all();
+}
+
+bool HttpClient::acquire_request_lease() {
+    std::lock_guard<std::mutex> lock(lifecycle_mu_);
+    if (shutting_down_) return false;
+    if (!initialized_) {
+        if (!init_backend_locked()) return false;
+        initialized_ = true;
+    }
+    ++active_requests_;
+    return true;
+}
+
+void HttpClient::release_request_lease() {
+    std::lock_guard<std::mutex> lock(lifecycle_mu_);
+    if (--active_requests_ == 0) {
+        lifecycle_cv_.notify_all();
+    }
+}
+
+HttpResponse HttpClient::get_stream(const std::string& url,
+                                    const HttpRequestConfig& cfg,
+                                    const HttpWriteCallback& on_data,
+                                    const HttpProgressCallback& on_progress,
+                                    const std::atomic<bool>* cancel_flag) {
+    HttpResponse resp;
+    if (!acquire_request_lease()) {
+        resp.error = "HTTP backend unavailable or shutting down";
+        return resp;
+    }
+    struct Lease {
+        HttpClient* self;
+        ~Lease() { self->release_request_lease(); }
+    } lease{this};
+    return get_stream_impl(url, cfg, on_data, on_progress, cancel_flag);
+}
 
 HttpResponse HttpClient::get_memory(const std::string& url,
                                     const HttpRequestConfig& cfg,

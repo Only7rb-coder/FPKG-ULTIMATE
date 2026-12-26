@@ -9,9 +9,17 @@
 
 #include "test_platform.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
+#include <vector>
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 using namespace pkgi;
 
@@ -198,6 +206,11 @@ PKGI_TEST(goldhen_plugins_ini_preservation_and_toggle) {
     PKGI_EXPECT(gh.toggle_plugin_enabled("game_patch", msg));
     PKGI_EXPECT_EQ(gh.active_plugin_count(), static_cast<std::size_t>(1));
 
+    // Unsafe/traversal plugin filenames must be rejected before touching plugins.ini
+    PKGI_EXPECT(!gh.set_plugin_enabled_in_ini("../../evil.prx", true));
+    PKGI_EXPECT(!gh.set_plugin_enabled_in_ini("bad/name.prx", true));
+    PKGI_EXPECT(!gh.set_plugin_enabled_in_ini("bad\\name.prx", true));
+
     gh.shutdown();
     pkgi_test_platform::remove_temp_dir(tmp_root);
 }
@@ -342,6 +355,78 @@ PKGI_TEST(zip_extractor_rejects_forged_size_and_corrupt_crc) {
     ZipExtractResult r2 = ZipExtractor::extract_file(zip_path, fs::join_path(tmp_root, "out2"));
     PKGI_EXPECT(!r2.ok);
     PKGI_EXPECT(r2.error.find("CRC") != std::string::npos);
+
+    pkgi_test_platform::remove_temp_dir(tmp_root);
+}
+
+PKGI_TEST(zip_extractor_blocks_symlink_escape_and_rejects_symlink_target) {
+#if !defined(_WIN32)
+    std::string tmp_root = pkgi_test_platform::unique_temp_dir("pkgi_test_zip_symlink");
+    std::string out_dir = fs::join_path(tmp_root, "out");
+    std::string outside_dir = fs::join_path(tmp_root, "outside");
+    fs::mkdir_p(out_dir);
+    fs::mkdir_p(outside_dir);
+
+    // Create a symlink inside the extraction root pointing outside.
+    std::string link_path = fs::join_path(out_dir, "escape");
+    PKGI_EXPECT(::symlink(outside_dir.c_str(), link_path.c_str()) == 0);
+
+    std::string zip_bytes = build_test_zip({
+        {"escape/evil.txt", 0, "EVIL", 4},
+        {"plain.txt", 0, "OK", 2}
+    });
+    ZipExtractResult r = ZipExtractor::extract_memory(
+        reinterpret_cast<const uint8_t*>(zip_bytes.data()), zip_bytes.size(), out_dir);
+    PKGI_EXPECT(!r.ok);
+    PKGI_EXPECT(!fs::exists(fs::join_path(outside_dir, "evil.txt")));
+    PKGI_EXPECT(!fs::exists(fs::join_path(out_dir, "plain.txt")));
+
+    // A symlink at the final destination path must be rejected too.
+    std::string target_outside = fs::join_path(outside_dir, "victim.txt");
+    std::string err;
+    PKGI_EXPECT(fs::atomic_write_string(target_outside, "ORIGINAL", err));
+    std::string final_link = fs::join_path(out_dir, "plain.txt");
+    PKGI_EXPECT(::symlink(target_outside.c_str(), final_link.c_str()) == 0);
+    std::string zip2 = build_test_zip({{"plain.txt", 0, "NEW", 3}});
+    ZipExtractResult r2 = ZipExtractor::extract_memory(
+        reinterpret_cast<const uint8_t*>(zip2.data()), zip2.size(), out_dir);
+    PKGI_EXPECT(!r2.ok);
+    std::string victim;
+    PKGI_EXPECT(fs::read_file_bytes(target_outside, victim));
+    PKGI_EXPECT_EQ(victim, std::string("ORIGINAL"));
+
+    pkgi_test_platform::remove_temp_dir(tmp_root);
+#endif
+}
+
+PKGI_TEST(zip_extractor_crc_table_thread_safe_concurrent_extract) {
+    std::string tmp_root = pkgi_test_platform::unique_temp_dir("pkgi_test_zip_threads");
+    fs::mkdir_p(tmp_root);
+    std::string payload = "CONCURRENT_CRC_DATA_0123456789";
+    std::string zip_bytes = build_test_zip({{"data.txt", 0, payload,
+                                             static_cast<uint32_t>(payload.size())}});
+
+    std::atomic<int> failures{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 8; ++t) {
+        threads.emplace_back([&, t]() {
+            for (int i = 0; i < 12; ++i) {
+                std::string dir = fs::join_path(tmp_root, "out_" + std::to_string(t) + "_" + std::to_string(i));
+                ZipExtractResult r = ZipExtractor::extract_memory(
+                    reinterpret_cast<const uint8_t*>(zip_bytes.data()), zip_bytes.size(), dir);
+                if (!r.ok || r.files_extracted != 1) {
+                    failures.fetch_add(1);
+                    continue;
+                }
+                std::string got;
+                if (!fs::read_file_bytes(fs::join_path(dir, "data.txt"), got) || got != payload) {
+                    failures.fetch_add(1);
+                }
+            }
+        });
+    }
+    for (auto& th : threads) th.join();
+    PKGI_EXPECT_EQ(failures.load(), 0);
 
     pkgi_test_platform::remove_temp_dir(tmp_root);
 }

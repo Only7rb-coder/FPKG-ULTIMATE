@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
+#include <process.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -52,6 +53,9 @@ using ssize_t = _ssize_t;
 
 #ifndef O_CREAT
 #define O_CREAT _O_CREAT
+#endif
+#ifndef O_EXCL
+#define O_EXCL _O_EXCL
 #endif
 #ifndef O_TRUNC
 #define O_TRUNC _O_TRUNC

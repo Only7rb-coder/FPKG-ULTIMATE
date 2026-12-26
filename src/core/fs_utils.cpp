@@ -2,6 +2,7 @@
 #include "pkgi/core/logger.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
@@ -134,6 +135,17 @@ bool is_regular_file(const std::string& path) {
     return stat_no_follow(path, st) && S_ISREG(st.st_mode);
 }
 
+bool is_symlink(const std::string& path) {
+#if defined(_WIN32)
+    const DWORD attrs = ::GetFileAttributesA(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES &&
+           (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+    struct stat st{};
+    return ::lstat(path.c_str(), &st) == 0 && S_ISLNK(st.st_mode);
+#endif
+}
+
 uint64_t file_size(const std::string& path) {
     struct stat st{};
     if (!stat_no_follow(path, st) || !S_ISREG(st.st_mode)) return 0;
@@ -147,11 +159,29 @@ bool remove_file(const std::string& path) {
 
 bool read_file_bytes(const std::string& path, std::string& out_data, uint64_t max_bytes) {
     out_data.clear();
+#if defined(_WIN32)
     struct stat st{};
     if (!stat_no_follow(path, st) || !S_ISREG(st.st_mode)) return false;
-
     FILE* fp = std::fopen(path.c_str(), "rb");
     if (!fp) return false;
+#else
+    // Open without following symlinks and verify the opened descriptor is a
+    // regular file, closing the lstat()/fopen() race window.
+    int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) {
+        return false;
+    }
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        return false;
+    }
+    FILE* fp = ::fdopen(fd, "rb");
+    if (!fp) {
+        ::close(fd);
+        return false;
+    }
+#endif
 
     // Do not use st_size as the read length. Some console filesystems report a
     // stale/short size immediately after rename, which can silently truncate
@@ -184,12 +214,26 @@ bool atomic_write_file(const std::string& path, const void* data, std::size_t le
         out_error = "Failed to create parent directory: " + dir;
         return false;
     }
-    std::string tmp_path = path + ".tmp";
-    int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC
+    // Unique sibling temp file: avoids collisions between concurrent writers
+    // and never follows a pre-existing symlink (O_EXCL is atomic).
+    static std::atomic<uint64_t> tmp_counter{0};
+    std::string tmp_path;
+    int fd = -1;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        const std::string tmp_name =
+            ".pkgi_tmp_" + std::to_string(static_cast<long long>(::getpid())) + "_" +
+            std::to_string(tmp_counter.fetch_add(1));
+        tmp_path = dir.empty() ? tmp_name : join_path(dir, tmp_name);
+        fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_EXCL
 #if defined(_WIN32)
                                           | _O_BINARY
+#else
+                                          | O_NOFOLLOW
 #endif
                                           , 0644);
+        if (fd >= 0) break;
+        if (errno != EEXIST) break;
+    }
     if (fd < 0) {
         out_error = std::string("Failed to open temp file for write: ") + std::strerror(errno);
         return false;
@@ -370,6 +414,50 @@ std::string join_path(const std::string& base, const std::string& child) {
     if (child.empty()) return base;
     if (base.back() == '/' || base.back() == '\\') return base + child;
     return base + "/" + child;
+}
+
+std::string realpath(const std::string& path) {
+    if (path.empty()) return "";
+#if defined(_WIN32)
+    // Resolve reparse points / symlinks for existing paths so containment
+    // checks cannot be bypassed by a junction or directory symlink.
+    std::string resolved;
+    HANDLE h = ::CreateFileA(path.c_str(), 0,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             nullptr, OPEN_EXISTING,
+                             FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        char fbuf[4096];
+        const DWORD n = ::GetFinalPathNameByHandleA(h, fbuf, sizeof(fbuf), 0U);
+        ::CloseHandle(h);
+        if (n > 0 && n < sizeof(fbuf)) {
+            resolved.assign(fbuf, n);
+        }
+    }
+    if (resolved.empty()) {
+        char buf[4096];
+        const DWORD n = ::GetFullPathNameA(path.c_str(), sizeof(buf), buf, nullptr);
+        if (n == 0 || n >= sizeof(buf)) return "";
+        resolved.assign(buf, n);
+    }
+    // Strip the "\\?\" extended-length prefix (and map UNC form).
+    if (resolved.rfind("\\\\?\\UNC\\", 0) == 0) {
+        resolved = "//" + resolved.substr(8);
+    } else if (resolved.rfind("\\\\?\\", 0) == 0) {
+        resolved = resolved.substr(4);
+    }
+    for (char& c : resolved) {
+        if (c == '\\') c = '/';
+    }
+    while (resolved.size() > 1 && resolved.back() == '/') resolved.pop_back();
+    return resolved;
+#else
+    char* resolved = ::realpath(path.c_str(), nullptr);
+    if (!resolved) return "";
+    std::string out(resolved);
+    std::free(resolved);
+    return out;
+#endif
 }
 
 std::string parent_dir(const std::string& path) {

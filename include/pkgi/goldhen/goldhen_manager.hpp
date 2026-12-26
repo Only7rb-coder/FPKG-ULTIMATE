@@ -128,6 +128,7 @@ public:
 private:
     void build_builtin_plugin_catalog();
     void load_plugins_ini_locked();
+    bool set_plugin_enabled_in_ini_locked(const std::string& prx_filename, bool enable);
     bool save_plugins_ini_locked();
     void scan_patches_locked();
     void scan_cheats_locked();

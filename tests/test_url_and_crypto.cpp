@@ -75,6 +75,21 @@ PKGI_TEST(url_validator_security) {
     PKGI_EXPECT(UrlValidator::validate("https://[2606:4700:4700::1111]/a.pkg", &parsed, &err));
     PKGI_EXPECT_EQ(parsed.host, std::string("[2606:4700:4700::1111]"));
 
+    // Reject SSRF targets: private, link-local, CGNAT, metadata, local suffixes, shorthand IPs
+    PKGI_EXPECT(!UrlValidator::validate("http://10.0.0.1/a.pkg"));
+    PKGI_EXPECT(!UrlValidator::validate("http://172.16.0.1/a.pkg"));
+    PKGI_EXPECT(!UrlValidator::validate("http://192.168.1.10/a.pkg"));
+    PKGI_EXPECT(!UrlValidator::validate("http://169.254.169.254/latest/meta-data"));
+    PKGI_EXPECT(!UrlValidator::validate("http://100.64.0.1/a.pkg"));
+    PKGI_EXPECT(!UrlValidator::validate("http://127.1/a.pkg"));
+    PKGI_EXPECT(!UrlValidator::validate("http://2130706433/a.pkg"));
+    PKGI_EXPECT(!UrlValidator::validate("http://0177.0.0.1/a.pkg"));
+    PKGI_EXPECT(!UrlValidator::validate("https://router.local/a.pkg"));
+    PKGI_EXPECT(!UrlValidator::validate("https://intranet.internal/a.pkg"));
+    PKGI_EXPECT(!UrlValidator::validate("http://[fe80::1]/a.pkg"));
+    PKGI_EXPECT(!UrlValidator::validate("http://[fd00::1]/a.pkg"));
+    PKGI_EXPECT(!UrlValidator::validate("http://[::ffff:7f00:1]/a.pkg"));
+
     // Safe filename extraction & sanitization
     PKGI_EXPECT_EQ(UrlValidator::extract_filename_from_url("https://example.com/HB%20Store.pkg?token=123"),
                    std::string("HB_Store.pkg"));

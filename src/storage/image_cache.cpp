@@ -13,6 +13,7 @@
 #include "stb_image.h"
 
 #include <algorithm>
+#include <climits>
 #include <cstring>
 
 namespace pkgi {
@@ -28,6 +29,7 @@ ImageCache::~ImageCache() {
 
 void ImageCache::start() {
     if (running_.exchange(true)) return;
+    cancel_requested_.store(false);
     fs::mkdir_p(disk_dir_);
     disk_bytes_.store(fs::directory_size_bytes(disk_dir_));
     worker_ = std::thread(&ImageCache::worker_loop, this);
@@ -35,6 +37,7 @@ void ImageCache::start() {
 
 void ImageCache::stop() {
     if (!running_.exchange(false)) return;
+    cancel_requested_.store(true);
     cv_.notify_all();
     if (worker_.joinable()) {
         worker_.join();
@@ -49,6 +52,7 @@ std::string ImageCache::disk_path_for_url(const std::string& url) const {
 SDL_Texture* ImageCache::request_texture(SDL_Renderer* /*renderer*/, const std::string& url) {
     if (url.empty()) return nullptr;
 
+    std::lock_guard<std::mutex> lock(mu_);
     auto it = lru_map_.find(url);
     if (it != lru_map_.end()) {
         // Move to front (most recently used)
@@ -56,7 +60,6 @@ SDL_Texture* ImageCache::request_texture(SDL_Renderer* /*renderer*/, const std::
         return it->second->texture;
     }
 
-    std::lock_guard<std::mutex> lock(mu_);
     if (in_flight_or_failed_.count(url) == 0 && pending_urls_.size() < 40 &&
         in_flight_or_failed_.size() < 4096) {
         in_flight_or_failed_.insert(url);
@@ -70,14 +73,11 @@ void ImageCache::pump_uploads(SDL_Renderer* renderer, std::size_t max_per_frame)
     if (!renderer) return;
     std::size_t max_textures = static_cast<std::size_t>(std::max(12, settings_.get().max_memory_textures));
 
+    std::lock_guard<std::mutex> lock(mu_);
     for (std::size_t i = 0; i < max_per_frame; ++i) {
-        DecodedImage img;
-        {
-            std::lock_guard<std::mutex> lock(mu_);
-            if (ready_uploads_.empty()) break;
-            img = std::move(ready_uploads_.front());
-            ready_uploads_.pop_front();
-        }
+        if (ready_uploads_.empty()) break;
+        DecodedImage img = std::move(ready_uploads_.front());
+        ready_uploads_.pop_front();
 
         if (img.width <= 0 || img.height <= 0 || img.rgba.empty()) continue;
 
@@ -106,19 +106,18 @@ void ImageCache::pump_uploads(SDL_Renderer* renderer, std::size_t max_per_frame)
             std::string evicted_url = back.url;
             lru_map_.erase(evicted_url);
             lru_list_.pop_back();
-            std::lock_guard<std::mutex> lock(mu_);
             in_flight_or_failed_.erase(evicted_url);
         }
     }
 }
 
 void ImageCache::clear_memory_cache() {
+    std::lock_guard<std::mutex> lock(mu_);
     for (auto& e : lru_list_) {
         if (e.texture) SDL_DestroyTexture(e.texture);
     }
     lru_list_.clear();
     lru_map_.clear();
-    std::lock_guard<std::mutex> lock(mu_);
     ready_uploads_.clear();
     in_flight_or_failed_.clear();
     pending_urls_.clear();
@@ -126,12 +125,14 @@ void ImageCache::clear_memory_cache() {
 
 std::size_t ImageCache::clear_disk_cache() {
     clear_memory_cache();
+    std::lock_guard<std::mutex> dlock(disk_mu_);
     std::size_t removed = fs::clear_directory_files(disk_dir_);
     disk_bytes_.store(0);
     return removed;
 }
 
 std::size_t ImageCache::memory_texture_count() const {
+    std::lock_guard<std::mutex> lock(mu_);
     return lru_list_.size();
 }
 
@@ -140,8 +141,15 @@ uint64_t ImageCache::disk_cache_bytes() const {
 }
 
 bool ImageCache::decode_and_downscale(const std::string& raw_bytes, DecodedImage& out, int max_dim) {
-    if (raw_bytes.empty()) return false;
+    if (raw_bytes.empty() || raw_bytes.size() > static_cast<std::size_t>(INT_MAX)) return false;
     int w = 0, h = 0, comp = 0;
+    // Inspect dimensions before decoding so a small decompression-bomb image
+    // cannot trigger a huge stb_image allocation.
+    if (!stbi_info_from_memory(reinterpret_cast<const unsigned char*>(raw_bytes.data()),
+                               static_cast<int>(raw_bytes.size()), &w, &h, &comp)) {
+        return false;
+    }
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return false;
     unsigned char* pixels = stbi_load_from_memory(
         reinterpret_cast<const unsigned char*>(raw_bytes.data()),
         static_cast<int>(raw_bytes.size()), &w, &h, &comp, 4);
@@ -225,20 +233,24 @@ void ImageCache::worker_loop() {
             req.proxy_url = cfg.proxy_url;
             req.max_response_bytes = 4ULL * 1024ULL * 1024ULL;
 
-            std::atomic<bool> stop_flag{false};
-            HttpResponse resp = http_.get_memory(url, req, &stop_flag);
+            HttpResponse resp = http_.get_memory(url, req, &cancel_requested_);
             if (!resp.ok || resp.body.empty()) {
                 continue;
             }
             raw = std::move(resp.body);
 
             // Persist to disk cache if under disk cap (tracked incrementally, no full dir walk).
-            uint64_t cap_bytes = cfg.max_image_cache_mb * 1024ULL * 1024ULL;
-            uint64_t cur_bytes = disk_bytes_.load();
-            if (cur_bytes <= cap_bytes && raw.size() <= cap_bytes - cur_bytes) {
+            // Serialize with clear_disk_cache() and adjust for any overwritten file so the
+            // accounting stays exact under concurrent clears/retries.
+            const uint64_t cap_bytes = cfg.max_image_cache_mb * 1024ULL * 1024ULL;
+            std::lock_guard<std::mutex> dlock(disk_mu_);
+            const uint64_t old_bytes = fs::is_regular_file(disk_path) ? fs::file_size(disk_path) : 0;
+            const uint64_t cur_bytes = disk_bytes_.load();
+            const uint64_t base_bytes = cur_bytes >= old_bytes ? cur_bytes - old_bytes : 0;
+            if (base_bytes <= cap_bytes && raw.size() <= cap_bytes - base_bytes) {
                 std::string err;
                 if (fs::atomic_write_string(disk_path, raw, err)) {
-                    disk_bytes_.fetch_add(raw.size());
+                    disk_bytes_.store(base_bytes + raw.size());
                 }
             }
         }

@@ -340,21 +340,31 @@ std::vector<NavAction> InputManager::poll(uint32_t now_ticks) {
         raw_stick_y_ = static_cast<float>(SDL_GameControllerGetAxis(game_controller_, SDL_CONTROLLER_AXIS_LEFTY)) / 32767.0f;
     } else if (joystick_) {
         SDL_JoystickUpdate();
+        // Authoritative per-frame refresh: never OR with the previous frame's
+        // state. Latching stale state made navigation keep repeating forever
+        // after the D-pad was released (stuck-moving bug) whenever a
+        // button-up event was dropped or the pad exposed no hat.
+        bool hat_up = false, hat_down = false, hat_left = false, hat_right = false;
         if (SDL_JoystickNumHats(joystick_) > 0) {
             const Uint8 hat = SDL_JoystickGetHat(joystick_, 0);
-            dpad_held_[DIR_UP] = (hat & SDL_HAT_UP) != 0;
-            dpad_held_[DIR_DOWN] = (hat & SDL_HAT_DOWN) != 0;
-            dpad_held_[DIR_LEFT] = (hat & SDL_HAT_LEFT) != 0;
-            dpad_held_[DIR_RIGHT] = (hat & SDL_HAT_RIGHT) != 0;
+            hat_up = (hat & SDL_HAT_UP) != 0;
+            hat_down = (hat & SDL_HAT_DOWN) != 0;
+            hat_left = (hat & SDL_HAT_LEFT) != 0;
+            hat_right = (hat & SDL_HAT_RIGHT) != 0;
         }
         // Some PS4 SDL joystick mappings expose the D-pad as buttons even
         // when a hat is also present; combine both representations.
+        bool btn_up = false, btn_down = false, btn_left = false, btn_right = false;
         if (SDL_JoystickNumButtons(joystick_) > PS4_BTN_RIGHT) {
-            dpad_held_[DIR_UP] = dpad_held_[DIR_UP] || SDL_JoystickGetButton(joystick_, PS4_BTN_UP) != 0;
-            dpad_held_[DIR_DOWN] = dpad_held_[DIR_DOWN] || SDL_JoystickGetButton(joystick_, PS4_BTN_DOWN) != 0;
-            dpad_held_[DIR_LEFT] = dpad_held_[DIR_LEFT] || SDL_JoystickGetButton(joystick_, PS4_BTN_LEFT) != 0;
-            dpad_held_[DIR_RIGHT] = dpad_held_[DIR_RIGHT] || SDL_JoystickGetButton(joystick_, PS4_BTN_RIGHT) != 0;
+            btn_up = SDL_JoystickGetButton(joystick_, PS4_BTN_UP) != 0;
+            btn_down = SDL_JoystickGetButton(joystick_, PS4_BTN_DOWN) != 0;
+            btn_left = SDL_JoystickGetButton(joystick_, PS4_BTN_LEFT) != 0;
+            btn_right = SDL_JoystickGetButton(joystick_, PS4_BTN_RIGHT) != 0;
         }
+        dpad_held_[DIR_UP] = hat_up || btn_up;
+        dpad_held_[DIR_DOWN] = hat_down || btn_down;
+        dpad_held_[DIR_LEFT] = hat_left || btn_left;
+        dpad_held_[DIR_RIGHT] = hat_right || btn_right;
         if (SDL_JoystickNumAxes(joystick_) > 1) {
             raw_stick_x_ = static_cast<float>(SDL_JoystickGetAxis(joystick_, 0)) / 32767.0f;
             raw_stick_y_ = static_cast<float>(SDL_JoystickGetAxis(joystick_, 1)) / 32767.0f;

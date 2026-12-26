@@ -11,6 +11,37 @@
 
 using namespace pkgi;
 
+PKGI_TEST(controller_keyboard_direction_release_stops_repeat) {
+    if (!SDL_WasInit(SDL_INIT_EVENTS)) {
+        PKGI_EXPECT(SDL_InitSubSystem(SDL_INIT_EVENTS) == 0);
+    }
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    SDL_Event down{};
+    down.type = SDL_KEYDOWN;
+    down.key.keysym.sym = SDLK_UP;
+    down.key.repeat = 0;
+    PKGI_EXPECT(SDL_PushEvent(&down) == 1);
+
+    auto has_up = [](const std::vector<NavAction>& acts) {
+        for (auto a : acts) if (a == NavAction::Up) return true;
+        return false;
+    };
+
+    InputManager in;
+    PKGI_EXPECT(has_up(in.poll(1000)));
+    PKGI_EXPECT(!has_up(in.poll(1100)));
+    PKGI_EXPECT(has_up(in.poll(1500)));
+
+    SDL_Event up{};
+    up.type = SDL_KEYUP;
+    up.key.keysym.sym = SDLK_UP;
+    PKGI_EXPECT(SDL_PushEvent(&up) == 1);
+    PKGI_EXPECT(!has_up(in.poll(1520)));
+    // After release, no further repeats should ever be emitted (stuck-moving guard).
+    PKGI_EXPECT(!has_up(in.poll(2000)));
+    PKGI_EXPECT(!has_up(in.poll(5000)));
+}
+
 PKGI_TEST(controller_circular_deadzone_math) {
     float ox = 0.0f, oy = 0.0f;
     // Inside deadzone -> clamped cleanly to zero

@@ -539,6 +539,10 @@ int UiRenderer::draw_text_wrapped(int x, int y, int max_w, int max_lines, int li
                 if (last_space_pos != std::string::npos && last_space_pos > line_start) {
                     line = text.substr(line_start, last_space_pos - line_start);
                     pos = last_space_pos + 1;
+                } else {
+                    // No whitespace to break on: rewind so the rejected glyph
+                    // starts the next line instead of being dropped.
+                    pos = cp_start;
                 }
                 break;
             }

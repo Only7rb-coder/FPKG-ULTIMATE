@@ -25,7 +25,7 @@ struct BoundedAllocCtx {
 
 void* bounded_malloc(void* user, std::size_t size) {
     auto* ctx = static_cast<BoundedAllocCtx*>(user);
-    if (size > ctx->limit - ctx->used) return nullptr;
+    if (ctx->used > ctx->limit || size > ctx->limit - ctx->used) return nullptr;
     void* p = std::malloc(size);
     if (!p) return nullptr;
     ctx->used += size;
@@ -34,10 +34,17 @@ void* bounded_malloc(void* user, std::size_t size) {
 
 void* bounded_realloc(void* user, void* ptr, std::size_t old_size, std::size_t size) {
     auto* ctx = static_cast<BoundedAllocCtx*>(user);
-    if (size > ctx->limit - (ctx->used - old_size)) return nullptr;
+    if (old_size > ctx->used) return nullptr;
+    const std::size_t base = ctx->used - old_size;
+    if (base > ctx->limit || size > ctx->limit - base) return nullptr;
+    if (size == 0) {
+        std::free(ptr);
+        ctx->used = base;
+        return nullptr;
+    }
     void* p = std::realloc(ptr, size);
     if (!p) return nullptr;
-    ctx->used += size - old_size;
+    ctx->used = base + size;
     return p;
 }
 
@@ -49,9 +56,12 @@ void bounded_free(void* user, void* ptr) {
 
 yyjson_alc make_bounded_allocator(BoundedAllocCtx& ctx, std::size_t input_len) {
     constexpr std::size_t kMaxMultiplier = 12;
+    const std::size_t max_size = static_cast<std::size_t>(-1);
+    const std::size_t scaled =
+        (input_len > max_size / kMaxMultiplier) ? max_size : input_len * kMaxMultiplier;
     ctx.used = 0;
     ctx.limit = std::min<std::size_t>(
-        std::max<std::size_t>(1024 * 1024, input_len * kMaxMultiplier),
+        std::max<std::size_t>(1024 * 1024, scaled),
         512ULL * 1024ULL * 1024ULL);
     yyjson_alc alc{bounded_malloc, bounded_realloc, bounded_free, &ctx};
     return alc;

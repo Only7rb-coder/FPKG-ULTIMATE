@@ -86,13 +86,28 @@ void CatalogManager::init(bool allow_localhost_urls) {
 
 void CatalogManager::shutdown() {
     cancel_sync();
+    std::thread worker;
     {
         std::lock_guard<std::mutex> sl(sync_mu_);
-        if (sync_thread_.joinable()) {
-            sync_thread_.join();
-        }
+        worker = std::move(sync_thread_);
     }
+    if (worker.joinable()) worker.join();
     sync_running_.store(false);
+}
+
+// Join any completed sync worker without holding sync_mu_: the worker itself
+// locks sync_mu_ while publishing progress, so joining under the lock deadlocks.
+void CatalogManager::join_finished_sync_thread() {
+    for (;;) {
+        std::thread old;
+        {
+            std::lock_guard<std::mutex> sl(sync_mu_);
+            if (sync_running_.load()) return;
+            if (!sync_thread_.joinable()) return;
+            old = std::move(sync_thread_);
+        }
+        if (old.joinable()) old.join();
+    }
 }
 
 void CatalogManager::load_cached_for_source_locked(CatalogSource& src) {
@@ -346,6 +361,7 @@ std::size_t CatalogManager::sync_all_blocking() {
         }
     }
 
+    std::string summary;
     {
         std::lock_guard<std::mutex> sl(sync_mu_);
         progress_.active = false;
@@ -355,14 +371,15 @@ std::size_t CatalogManager::sync_all_blocking() {
         progress_.last_summary = "Synced " + std::to_string(ok_count) + "/" +
                                  std::to_string(ids.size()) + " catalogs (" +
                                  std::to_string(total_entry_count()) + " total items)";
+        summary = progress_.last_summary;
     }
-    send_ps4_notification("PKGi+ Ultimate: " + progress_.last_summary);
+    send_ps4_notification("PKGi+ Ultimate: " + summary);
     return ok_count;
 }
 
 void CatalogManager::start_sync_all_async() {
+    join_finished_sync_thread();
     std::lock_guard<std::mutex> sl(sync_mu_);
-    if (sync_thread_.joinable()) sync_thread_.join();
     if (sync_running_.exchange(true)) return;
     sync_cancel_.store(false);
     sync_thread_ = std::thread([this]() {
@@ -372,8 +389,8 @@ void CatalogManager::start_sync_all_async() {
 }
 
 void CatalogManager::start_sync_source_async(const std::string& source_id) {
+    join_finished_sync_thread();
     std::lock_guard<std::mutex> sl(sync_mu_);
-    if (sync_thread_.joinable()) sync_thread_.join();
     if (sync_running_.exchange(true)) return;
     sync_cancel_.store(false);
     sync_thread_ = std::thread([this, source_id]() {
