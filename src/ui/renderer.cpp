@@ -74,13 +74,27 @@ bool UiRenderer::init(const std::string& asset_root, bool headless) {
     }
 
     uint32_t sdl_flags = SDL_INIT_VIDEO | SDL_INIT_JOYSTICK;
-#if !defined(__PS4__)
+#if defined(__PS4__)
+    // Force the OpenOrbis VideoOut backend; a stale SDL_VIDEODRIVER value can
+    // otherwise select a no-display backend and leave the PIC1 splash visible.
+    SDL_setenv("SDL_VIDEODRIVER", "PS4", 1);
+#else
     sdl_flags |= SDL_INIT_GAMECONTROLLER;
 #endif
     if (SDL_Init(sdl_flags) != 0) {
         Logger::instance().error("UI", std::string("SDL_Init failed: ") + SDL_GetError());
         return false;
     }
+
+#if defined(__PS4__)
+    const char* video_driver = SDL_GetCurrentVideoDriver();
+    Logger::instance().info("UI", std::string("Active SDL video driver: ") +
+                                      (video_driver ? video_driver : "<none>"));
+    if (!video_driver || std::strcmp(video_driver, "PS4") != 0) {
+        Logger::instance().error("UI", "OpenOrbis PS4 video driver was not selected");
+        return false;
+    }
+#endif
 
 #if defined(__PS4__)
     // Verified OpenOrbis PS4 SDL2 pattern: 1920x1080 window surface + software renderer
