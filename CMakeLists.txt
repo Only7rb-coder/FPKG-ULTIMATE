@@ -135,7 +135,7 @@ target_include_directories(pkgi_lib PUBLIC
     ${CMAKE_SOURCE_DIR}/third_party/yyjson
     ${CMAKE_SOURCE_DIR}/third_party/stb
 )
-target_link_libraries(pkgi_lib
+target_link_libraries(pkgi_lib PRIVATE
     yyjson
     SDL2::SDL2
     Freetype::Freetype
@@ -161,7 +161,7 @@ if(PKGI_BUILD_TESTS)
         tests/test_goldhen.cpp
     )
     
-    target_link_libraries(pkgi_tests
+    target_link_libraries(pkgi_tests PRIVATE
         pkgi_lib
         yyjson
         SDL2::SDL2

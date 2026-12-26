@@ -116,7 +116,10 @@ bool resolve_file_within_root(const std::string& root,
     if (!resolve_dir_within_root(root, rel_dir, parent)) return false;
     out_path = fs::join_path(parent, name);
     if (!is_within_root(root, out_path)) return false;
-    // Fail closed if the final target already exists as a symlink/directory/device.
+    // Fail closed if the final target already exists as a symlink/reparse
+    // point, directory, or device (is_regular_file is lstat-based on POSIX,
+    // while Windows needs an explicit reparse-point check).
+    if (fs::is_symlink(out_path)) return false;
     if (fs::exists(out_path) && !fs::is_regular_file(out_path)) return false;
     return true;
 }

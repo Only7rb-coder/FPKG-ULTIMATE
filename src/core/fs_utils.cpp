@@ -160,6 +160,7 @@ bool remove_file(const std::string& path) {
 bool read_file_bytes(const std::string& path, std::string& out_data, uint64_t max_bytes) {
     out_data.clear();
 #if defined(_WIN32)
+    if (is_symlink(path)) return false; // Reject reparse points best-effort on Windows
     struct stat st{};
     if (!stat_no_follow(path, st) || !S_ISREG(st.st_mode)) return false;
     FILE* fp = std::fopen(path.c_str(), "rb");
